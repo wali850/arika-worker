@@ -1,6 +1,6 @@
 # Arika worker for the NEW Cloudflare account (essamohammadelectronicmen@gmail.com)
 # Deploy from GitHub repo wali850/arika-worker via Workers Builds / Import repository.
-name = "facebook-whatsapp-app"
+name = "arika-space"
 main = "worker.js"
 compatibility_date = "2025-01-01"
 workers_dev = true
