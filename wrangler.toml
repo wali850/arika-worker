@@ -1,0 +1,19 @@
+# Arika worker for the NEW Cloudflare account (essamohammadelectronicmen@gmail.com)
+# Deploy from GitHub repo wali850/arika-worker via Workers Builds / Import repository.
+name = "facebook-whatsapp-app"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+[vars]
+SPACE_NEEDS_NO_AUTH = "true"
+SPACE_SHORTCODE = "e64bb7ab2e71b3eccf51a3e056d9bf47"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "arika"
+database_id = "cb203045-4e20-4923-be8b-fc430043e0e9"
+
+[assets]
+binding = "ASSETS"
+directory = "./assets"
