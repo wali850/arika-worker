@@ -27899,6 +27899,7 @@ var users = import_sqlite_core.sqliteTable("users", {
   name: import_sqlite_core.text("name").notNull(),
   username: import_sqlite_core.text("username").notNull(),
   email: import_sqlite_core.text("email").notNull().default(""),
+  passwordHash: import_sqlite_core.text("password_hash"),
   phone: import_sqlite_core.text("phone"),
   bio: import_sqlite_core.text("bio").notNull().default(""),
   avatarKey: import_sqlite_core.text("avatar_key"),
@@ -28324,23 +28325,26 @@ async function buildPosts(ctx, db, viewerId, rows) {
 }
 var Actions = {
   listProfiles: defineAction({
-    description: "Lists all profiles in the app so a visitor can pick theirs or create one.",
-    request: import_zod.z.object({}),
+    description: "Returns only the signed-in device's own profile (looked up by the userId saved on this device) so the app can restore its session. It never lists other people's accounts: the welcome screen must not expose the user directory.",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive().optional() }),
     response: import_zod.z.object({ users: import_zod.z.array(userOut) }),
-    async handler(ctx) {
+    async handler(ctx, args) {
       const db = ctx.db();
       await ensureAdminRole(db);
       await enforcePaidFeatureIntegrity(db);
-      const rows = await db.select().from(users).orderBy(users.name);
+      if (args.userId == null)
+        return { users: [] };
+      const rows = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, args.userId));
       return { users: await toUserOuts(ctx, rows) };
     }
   }),
   createProfile: defineAction({
-    description: "Creates a new account with a display name, unique username, an email used for sign-in, a phone number used for WhatsApp chats, and an optional bio.",
+    description: "Creates a new account with a display name, unique username, an email and password used for sign-in, a phone number used for WhatsApp chats, and an optional bio. Only a salted hash of the password is stored.",
     request: import_zod.z.object({
       name: import_zod.z.string().trim().min(1).max(60),
       username: import_zod.z.string().trim().min(2).max(30),
       email: emailIn,
+      password: import_zod.z.string().min(4).max(100),
       phone: phoneIn,
       bio: import_zod.z.string().trim().max(160).default(""),
       photo: mediaIn
@@ -28372,10 +28376,13 @@ var Actions = {
       const color = PALETTE[existing.length % PALETTE.length] ?? "#1877F2";
       const isOwner = email === ADMIN_EMAIL;
       const avatarKey = await storeMedia(ctx, args.photo);
+      const salt = newSalt();
+      const passwordHash = `${salt}:${await hashAdminPassword(args.password, salt)}`;
       const [row] = await db.insert(users).values({
         name: args.name,
         username,
         email,
+        passwordHash,
         phone,
         bio: args.bio,
         avatarKey,
@@ -28389,10 +28396,16 @@ var Actions = {
       return { user: await toUserOut(ctx, row) };
     }
   }),
-  findByEmail: defineAction({
-    description: "Signs in by email: returns the account registered with that email, or null when no account uses it.",
-    request: import_zod.z.object({ email: emailIn }),
-    response: import_zod.z.object({ user: userOut.nullable() }),
+  signIn: defineAction({
+    description: "Signs in with email + password. Stage flow: no_account when no account uses the email; enter_password when the account has a password but none was supplied yet; set_password when a legacy account has no password yet (the password supplied on the follow-up call becomes its password and signs in); signed_in with the user on success. Throws wrong_password on a password mismatch and password_too_short when a first password is under 4 characters.",
+    request: import_zod.z.object({
+      email: emailIn,
+      password: import_zod.z.string().max(100).default("")
+    }),
+    response: import_zod.z.object({
+      stage: import_zod.z.enum(["signed_in", "no_account", "enter_password", "set_password"]),
+      user: userOut.nullable()
+    }),
     async handler(ctx, args) {
       const db = ctx.db();
       await ensureAdminRole(db);
@@ -28400,7 +28413,26 @@ var Actions = {
       const email = normalizeEmail(args.email);
       const rows = await db.select().from(users);
       const found = rows.find((u) => u.email !== "" && normalizeEmail(u.email) === email);
-      return { user: found ? await toUserOut(ctx, found) : null };
+      if (!found)
+        return { stage: "no_account", user: null };
+      if (!found.passwordHash) {
+        if (!args.password)
+          return { stage: "set_password", user: null };
+        if (args.password.length < 4)
+          throw new Error("password_too_short");
+        const salt = newSalt();
+        const passwordHash = `${salt}:${await hashAdminPassword(args.password, salt)}`;
+        const [row] = await db.update(users).set({ passwordHash }).where(import_drizzle_orm2.eq(users.id, found.id)).returning();
+        ctx.invalidateQueries();
+        return { stage: "signed_in", user: await toUserOut(ctx, row ?? found) };
+      }
+      if (!args.password)
+        return { stage: "enter_password", user: null };
+      const [salt = "", hash = ""] = found.passwordHash.split(":");
+      if (await hashAdminPassword(args.password, salt) !== hash) {
+        throw new Error("wrong_password");
+      }
+      return { stage: "signed_in", user: await toUserOut(ctx, found) };
     }
   }),
   updateProfile: defineAction({
@@ -29873,7 +29905,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v3/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
