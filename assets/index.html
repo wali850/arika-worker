@@ -14,5 +14,56 @@
     <div
       data-generated-space-root=""
     ></div>
+    <script>
+    // Arika back-button guard (server-side fix, no APK reinstall needed).
+    // The app is a single-page app: tab/chat navigation creates no
+    // WebView history, so the Android back button used to exit the app
+    // with one press. This script keeps one spare history entry so a
+    // back press fires popstate instead of exiting: from any inner view
+    // it returns to the feed tab; from the feed it lets the next press
+    // exit the app (the installed APK already goes back in WebView
+    // history first, then exits when there is none).
+    (function () {
+      var FEED_LABELS = ["فیډ", "فید", "Feed"];
+      var FEED_MARKERS = ["پوسټ کړئ", "پست کنید", "سټوري زیاته کړئ", "افزودن استوری"];
+      function findFeedTab() {
+        var els = document.querySelectorAll("button, a, [role='button']");
+        for (var i = 0; i < els.length; i++) {
+          var t = (els[i].textContent || "").trim();
+          if (t.length > 14) continue;
+          for (var j = 0; j < FEED_LABELS.length; j++) {
+            if (t.indexOf(FEED_LABELS[j]) !== -1) return els[i];
+          }
+        }
+        return null;
+      }
+      function isOnFeed() {
+        try {
+          var txt = document.body ? (document.body.innerText || "") : "";
+          for (var i = 0; i < FEED_MARKERS.length; i++) {
+            if (txt.indexOf(FEED_MARKERS[i]) !== -1) return true;
+          }
+          var inputs = document.querySelectorAll("input[placeholder], textarea[placeholder]");
+          for (var k = 0; k < inputs.length; k++) {
+            var ph = inputs[k].getAttribute("placeholder") || "";
+            if (ph.indexOf("ذهن") !== -1 || ph.indexOf("mind") !== -1) return true;
+          }
+        } catch (e) {}
+        return false;
+      }
+      function arm() {
+        try { history.pushState({ arikaBackGuard: 1 }, ""); } catch (e) {}
+      }
+      window.addEventListener("popstate", function () {
+        try {
+          if (isOnFeed()) return; // already home: next back press exits
+          var tab = findFeedTab();
+          if (tab) { tab.click(); arm(); }
+        } catch (e) {}
+      });
+      if (document.readyState === "complete") arm();
+      else window.addEventListener("load", arm);
+    })();
+    </script>
   </body>
 </html>
