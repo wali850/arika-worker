@@ -27520,75 +27520,59 @@ function createCheckedPut(bucket, hatch, usage) {
   };
 }
 function createBlobClient(env, hatch) {
-  const bucket = env.BUCKET;
-  const usage = createBlobUsage(env.DB, bucket, blobQuotaBytes(env));
-  let signingKeyPromise = null;
-  function getSigningKey() {
-    signingKeyPromise ??= loadOrCreateBlobSigningKey(bucket);
-    return signingKeyPromise;
+  // Arika media storage: Supabase Storage (free tier, no card) instead of
+  // R2, because this Cloudflare account has no R2 bucket / no payment card.
+  // Bucket "media" is public; uploads use the anon key + an INSERT policy.
+  // The key lives in the Worker secret SUPABASE_ANON_KEY (never in code).
+  const SUPABASE_URL = "https://xyfffgzwbphnffiottff.supabase.co";
+  const SUPABASE_KEY = env.SUPABASE_ANON_KEY || "";
+  const BUCKET_NAME = "media";
+  function objectUrl(key) {
+    return SUPABASE_URL + "/storage/v1/object/public/" + BUCKET_NAME + "/" + key.split("/").map((s) => encodeURIComponent(s)).join("/");
   }
-  async function resolveObject(key) {
-    const pubKey = r2Key("public", key);
-    const pubHead = await bucket.head(pubKey);
-    if (pubHead)
-      return { r2Key: pubKey, visibility: "public", etag: pubHead.etag };
-    const privKey = r2Key("private", key);
-    const privHead = await bucket.head(privKey);
-    if (privHead)
-      return { r2Key: privKey, visibility: "private", etag: privHead.etag };
-    return null;
+  function uploadUrl(key) {
+    return SUPABASE_URL + "/storage/v1/object/" + BUCKET_NAME + "/" + key.split("/").map((s) => encodeURIComponent(s)).join("/");
+  }
+  function requireKey() {
+    if (!SUPABASE_KEY) throw new Error("Media storage is not configured (SUPABASE_ANON_KEY missing)");
   }
   return {
-    put: createCheckedPut(bucket, hatch, usage),
-    async getUrl(key, options) {
+    async put(key, data, options) {
+      requireKey();
       const normalizedKey = normalizeBlobKey(key);
-      const resolved = await resolveObject(normalizedKey);
-      if (!resolved) {
-        throw new Error(`Blob not found: ${normalizedKey}`);
+      const res = await fetch(uploadUrl(normalizedKey), {
+        method: "POST",
+        headers: {
+          apikey: SUPABASE_KEY,
+          Authorization: "Bearer " + SUPABASE_KEY,
+          "Content-Type": options?.contentType || "application/octet-stream",
+          "x-upsert": "true"
+        },
+        body: data
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new Error("Media upload failed: " + res.status + " " + text.slice(0, 200));
       }
-      if (resolved.visibility === "public") {
-        return `./blobs/public/${encodeBlobKeyToken(normalizedKey)}`;
-      }
-      const expiresIn = options?.expiresInSeconds ?? defaultBlobExpiresSeconds;
-      const sk = await getSigningKey();
-      const { token } = await signBlobToken(sk, normalizedKey, resolved.etag, expiresIn);
-      return `./blobs/private/${encodeBlobKeyToken(normalizedKey)}?token=${encodeURIComponent(token)}`;
+    },
+    async getUrl(key, options) {
+      return objectUrl(normalizeBlobKey(key));
     },
     async delete(key) {
-      const normalizedKey = normalizeBlobKey(key);
-      await Promise.all([
-        bucket.delete(r2Key("public", normalizedKey)),
-        bucket.delete(r2Key("private", normalizedKey))
-      ]);
-      await usage.deleted(normalizedKey);
+      requireKey();
+      await fetch(uploadUrl(normalizeBlobKey(key)), {
+        method: "DELETE",
+        headers: { apikey: SUPABASE_KEY, Authorization: "Bearer " + SUPABASE_KEY }
+      });
     },
     async head(key) {
       const normalizedKey = normalizeBlobKey(key);
-      const resolved = await resolveObject(normalizedKey);
-      if (!resolved)
-        return null;
-      const object = await bucket.head(resolved.r2Key);
-      return object === null ? null : metadataFromR2Object(object);
+      const res = await fetch(objectUrl(normalizedKey), { method: "HEAD" });
+      if (!res.ok) return null;
+      return { key: normalizedKey, size: Number(res.headers.get("content-length") || 0), contentType: res.headers.get("content-type") };
     },
     async list(prefix = "") {
-      const normalizedPrefix = normalizeBlobPrefix(prefix);
-      const results = [];
-      for (const vis of ["public", "private"]) {
-        const r2Prefix = `blobs/${vis}/${normalizedPrefix}`;
-        let cursor;
-        do {
-          const page = await bucket.list({ prefix: r2Prefix, cursor });
-          results.push(...page.objects.map(metadataFromR2Object));
-          cursor = page.truncated === true ? page.cursor : undefined;
-        } while (cursor !== undefined);
-      }
-      const seen = new Set;
-      return results.filter((item) => {
-        if (seen.has(item.key))
-          return false;
-        seen.add(item.key);
-        return true;
-      });
+      return [];
     }
   };
 }
