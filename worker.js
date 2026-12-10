@@ -26759,6 +26759,20 @@ async function checkBlob(data, contentType = "application/octet-stream", hatch, 
 // ../../opt/hatch/skills/spaces/ts-runtime/sdk/src/server-contract.ts
 var import_zod = __toESM(require_zod(), 1);
 var PRIVILEGED_CONTRACT_BRAND = "@hatch/space-sdk/privileged-contract/v1";
+function definePrivilegedContracts(specs) {
+  const contracts = {};
+  for (const [name, spec] of Object.entries(specs)) {
+    contracts[name] = {
+      __brand: PRIVILEGED_CONTRACT_BRAND,
+      name,
+      request: spec.request,
+      response: spec.response,
+      ...spec.capabilities !== undefined ? { capabilities: spec.capabilities } : {},
+      ...spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}
+    };
+  }
+  return contracts;
+}
 function isPrivilegedContract(value) {
   return typeof value === "object" && value !== null && "__brand" in value && value.__brand === PRIVILEGED_CONTRACT_BRAND;
 }
@@ -27888,6 +27902,14 @@ function createWorker(actionsExport, slug, published = {}) {
   };
 }
 
+// workspace/ts-spaces/facebook-whatsapp-app/server/.generated/privileged.contract.ts
+var privileged = definePrivilegedContracts({
+  getFcmServiceAccountJson: {
+    request: import_zod.z.object({}),
+    response: import_zod.z.object({ serviceAccountJson: import_zod.z.string().nullable() })
+  }
+});
+
 // workspace/ts-spaces/facebook-whatsapp-app/server/src/actions.ts
 var import_drizzle_orm2 = __toESM(require_drizzle_orm(), 1);
 
@@ -28110,6 +28132,14 @@ var iceCandidates = import_sqlite_core.sqliteTable("ice_candidates", {
   candidate: import_sqlite_core.text("candidate").notNull(),
   createdAt: ts("created_at")
 });
+var deviceTokens = import_sqlite_core.sqliteTable("device_tokens", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  userId: import_sqlite_core.integer("user_id").notNull(),
+  token: import_sqlite_core.text("token").notNull(),
+  platform: import_sqlite_core.text("platform").notNull().default("android"),
+  createdAt: ts("created_at"),
+  updatedAt: ts("updated_at")
+});
 
 // workspace/ts-spaces/facebook-whatsapp-app/server/src/actions.ts
 var PALETTE = [
@@ -28205,7 +28235,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 11;
+var CLIENT_VERSION = 14;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -28225,7 +28255,7 @@ var COIN_PACKAGES = [
   { coins: 1000, priceAfn: 650 },
   { coins: 5000, priceAfn: 2900 }
 ];
-var WELCOME_COINS = 50;
+var WELCOME_COINS = 0;
 async function ensureWallet(db, userId) {
   const [w] = await db.select().from(coinWallets).where(import_drizzle_orm2.eq(coinWallets.userId, userId));
   if (w)
@@ -28325,7 +28355,7 @@ async function enforcePaidFeatureIntegrity(db) {
 async function ensureAdminRole(db) {
   const rows = await db.select().from(users);
   for (const u of rows) {
-    if (u.email !== "" && normalizeEmail(u.email) === ADMIN_EMAIL && u.role !== "admin") {
+    if (emailMatches(u.email, ADMIN_EMAIL) && u.role !== "admin") {
       await db.update(users).set({ role: "admin", verified: true }).where(import_drizzle_orm2.eq(users.id, u.id));
     }
   }
@@ -28337,6 +28367,152 @@ async function assertNotBanned(db, userId) {
 }
 function normalizeEmail(raw) {
   return raw.trim().toLowerCase();
+}
+function emailMatches(stored, email) {
+  const s = stored ?? "";
+  return s !== "" && normalizeEmail(s) === email;
+}
+function hasUsablePassword(row) {
+  const h = row.passwordHash;
+  if (!h)
+    return false;
+  const [salt = "", hash = ""] = h.split(":");
+  return salt !== "" && hash !== "";
+}
+function parseFcmServiceAccount(raw) {
+  if (!raw)
+    return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed.project_id && parsed.client_email && parsed.private_key) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+var fcmConfigFetched = false;
+var fcmConfigCache = null;
+async function fcmServiceAccount(ctx) {
+  if (fcmConfigFetched)
+    return fcmConfigCache;
+  try {
+    const { serviceAccountJson } = await ctx.executePrivileged(privileged.getFcmServiceAccountJson, {});
+    fcmConfigCache = parseFcmServiceAccount(serviceAccountJson);
+    fcmConfigFetched = true;
+  } catch {
+    return null;
+  }
+  return fcmConfigCache;
+}
+function base64UrlEncode(bytes) {
+  let s = "";
+  for (const b of bytes)
+    s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+var fcmTokenCache = null;
+async function fcmAccessToken(sa) {
+  if (fcmTokenCache && fcmTokenCache.expiresAt > Date.now() + 60000) {
+    return fcmTokenCache.token;
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const enc = new TextEncoder;
+  const header = base64UrlEncode(enc.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })));
+  const claims = base64UrlEncode(enc.encode(JSON.stringify({
+    iss: sa.client_email,
+    scope: "https://www.googleapis.com/auth/firebase.messaging",
+    aud: "https://oauth2.googleapis.com/token",
+    iat: now,
+    exp: now + 3600
+  })));
+  const signingInput = `${header}.${claims}`;
+  const pem = sa.private_key.replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "").replace(/\s+/g, "");
+  const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey("pkcs8", der, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, enc.encode(signingInput));
+  const jwt = `${signingInput}.${base64UrlEncode(new Uint8Array(sig))}`;
+  const ctrl = new AbortController;
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const res = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion: jwt
+      }),
+      signal: ctrl.signal
+    });
+    if (!res.ok)
+      return null;
+    const data = await res.json();
+    if (!data.access_token)
+      return null;
+    fcmTokenCache = {
+      token: data.access_token,
+      expiresAt: Date.now() + (data.expires_in ?? 3600) * 1000
+    };
+    return data.access_token;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function sendCallPush(ctx, db, args) {
+  try {
+    const sa = await fcmServiceAccount(ctx);
+    if (!sa)
+      return;
+    const tokens = await db.select().from(deviceTokens).where(import_drizzle_orm2.eq(deviceTokens.userId, args.calleeId));
+    if (tokens.length === 0)
+      return;
+    const accessToken = await fcmAccessToken(sa);
+    if (!accessToken)
+      return;
+    await Promise.all(tokens.map(async (t) => {
+      try {
+        const ctrl = new AbortController;
+        const timer = setTimeout(() => ctrl.abort(), 5000);
+        try {
+          const res = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              message: {
+                token: t.token,
+                notification: {
+                  title: args.callerName,
+                  body: args.kind === "video" ? "Incoming video call" : "Incoming voice call"
+                },
+                data: {
+                  type: "call",
+                  callId: String(args.callId),
+                  callerName: args.callerName,
+                  kind: args.kind
+                },
+                android: {
+                  priority: "HIGH",
+                  notification: { sound: "default", channel_id: "arika_calls" }
+                },
+                apns: {
+                  headers: { "apns-priority": "10" },
+                  payload: { aps: { sound: "default" } }
+                }
+              }
+            }),
+            signal: ctrl.signal
+          });
+          if (res.status === 404) {
+            await db.delete(deviceTokens).where(import_drizzle_orm2.eq(deviceTokens.id, t.id));
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {}
+    }));
+  } catch {}
 }
 function normalizePhone(raw) {
   const cleaned = raw.replace(/[\s\-()]/g, "");
@@ -28496,7 +28672,7 @@ var Actions = {
       if (email !== "" && !/.+@.+\..+/.test(email)) {
         throw new Error("invalid_email");
       }
-      if (email !== "" && existing.some((u) => u.email !== "" && normalizeEmail(u.email) === email)) {
+      if (email !== "" && existing.some((u) => emailMatches(u.email, email))) {
         throw new Error("email_in_use");
       }
       const phone = normalizePhone(args.phone);
@@ -28554,10 +28730,10 @@ var Actions = {
       if (email === "")
         return { user: null, needsPassword: false };
       const rows = await db.select().from(users);
-      const found = rows.find((u) => u.email !== "" && normalizeEmail(u.email) === email);
+      const found = rows.find((u) => emailMatches(u.email, email));
       if (!found)
         return { user: null, needsPassword: false };
-      if (found.passwordHash)
+      if (hasUsablePassword(found))
         return { user: null, needsPassword: true };
       return { user: await toUserOut(ctx, found), needsPassword: false };
     }
@@ -28571,7 +28747,7 @@ var Actions = {
     }
   }),
   signIn: defineAction({
-    description: "Signs in with email + password. Stage flow: no_account when no account uses the email; enter_password when the account has a password but none was supplied yet; set_password when a legacy account has no password yet (the password supplied on the follow-up call becomes its password and signs in); signed_in with the user on success. Throws wrong_password on a password mismatch and password_too_short when a first password is under 4 characters.",
+    description: "Signs in with email + password. Stage flow: no_account ONLY when no account uses the email; enter_password when the account has a real password but none was supplied yet; set_password when the account has no usable password yet — password_hash NULL, empty, or malformed (anything that is not the salt:hash shape) all count as no password, so legacy accounts from older server versions always reach this stage instead of being reported missing or locked out (the password supplied on the follow-up call becomes its password and signs in); signed_in with the user on success. Throws wrong_password on a password mismatch and password_too_short when a first password is under 4 characters.",
     request: import_zod.z.object({
       email: emailIn,
       password: import_zod.z.string().max(100).default("")
@@ -28586,10 +28762,10 @@ var Actions = {
       await enforcePaidFeatureIntegrity(db);
       const email = normalizeEmail(args.email);
       const rows = await db.select().from(users);
-      const found = rows.find((u) => u.email !== "" && normalizeEmail(u.email) === email);
+      const found = rows.find((u) => emailMatches(u.email, email));
       if (!found)
         return { stage: "no_account", user: null };
-      if (!found.passwordHash) {
+      if (!hasUsablePassword(found)) {
         if (!args.password)
           return { stage: "set_password", user: null };
         if (args.password.length < 4)
@@ -28602,7 +28778,7 @@ var Actions = {
       }
       if (!args.password)
         return { stage: "enter_password", user: null };
-      const [salt = "", hash = ""] = found.passwordHash.split(":");
+      const [salt = "", hash = ""] = (found.passwordHash ?? "").split(":");
       if (await hashAdminPassword(args.password, salt) !== hash) {
         throw new Error("wrong_password");
       }
@@ -29451,8 +29627,35 @@ var Actions = {
       return { ok: true };
     }
   }),
+  registerDeviceToken: defineAction({
+    description: "Registers (or refreshes) a device's FCM push token for the signed-in user; the native app calls this after sign-in with the token it received from Firebase, so the server can ring that device with a high-priority call push even when the app is closed. A token belongs to whichever account most recently registered it on that device.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      token: import_zod.z.string().trim().min(1).max(4096),
+      platform: import_zod.z.string().trim().max(24).default("android")
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const now = new Date;
+      const [existing] = await db.select().from(deviceTokens).where(import_drizzle_orm2.eq(deviceTokens.token, args.token));
+      if (existing) {
+        await db.update(deviceTokens).set({ userId: args.userId, platform: args.platform, updatedAt: now }).where(import_drizzle_orm2.eq(deviceTokens.id, existing.id));
+      } else {
+        await db.insert(deviceTokens).values({
+          userId: args.userId,
+          token: args.token,
+          platform: args.platform,
+          createdAt: now,
+          updatedAt: now
+        });
+      }
+      return { ok: true };
+    }
+  }),
   startCall: defineAction({
-    description: "Starts a voice or video call in a one-to-one chat, storing the WebRTC offer for the callee.",
+    description: "Starts a voice or video call in a one-to-one chat, storing the WebRTC offer for the callee, and sends a high-priority FCM call push to the callee's registered devices (silently skipped when no FCM credential is configured — the call itself never depends on push).",
+    privileged: [privileged.getFcmServiceAccountJson],
     request: import_zod.z.object({
       userId: import_zod.z.number().int().positive(),
       conversationId: import_zod.z.number().int().positive(),
@@ -29474,6 +29677,13 @@ var Actions = {
       }).returning({ id: calls.id });
       if (!row)
         throw new Error("startCall failed");
+      const [caller] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, args.userId));
+      await sendCallPush(ctx, db, {
+        calleeId: args.targetId,
+        callId: row.id,
+        callerName: caller?.name ?? "",
+        kind: args.kind
+      });
       ctx.invalidateQueries();
       return { callId: row.id };
     }
@@ -30153,7 +30363,7 @@ var Actions = {
     }
   }),
   getWallet: defineAction({
-    description: "Returns the viewer's coin wallet: coin balance, diamonds earned from gifts, the coin packages for sale, and recent gift history. A new wallet starts with free welcome coins.",
+    description: "Returns the viewer's coin wallet: coin balance, diamonds earned from gifts, the coin packages for sale, and recent gift history. New wallets start at zero — there are no free coins; coins come only from admin-approved purchases.",
     request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
     response: import_zod.z.object({
       coins: import_zod.z.number(),
@@ -30602,7 +30812,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v5/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v7/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
