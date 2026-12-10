@@ -27907,6 +27907,16 @@ var privileged = definePrivilegedContracts({
   getFcmServiceAccountJson: {
     request: import_zod.z.object({}),
     response: import_zod.z.object({ serviceAccountJson: import_zod.z.string().nullable() })
+  },
+  setFcmServiceAccountJson: {
+    request: import_zod.z.object({
+      serviceAccountJson: import_zod.z.string().min(1).max(65536)
+    }),
+    response: import_zod.z.object({ ok: import_zod.z.literal(true) })
+  },
+  getFcmServiceAccountStatus: {
+    request: import_zod.z.object({}),
+    response: import_zod.z.object({ configured: import_zod.z.boolean() })
   }
 });
 
@@ -30247,6 +30257,45 @@ var Actions = {
       return { ok: true };
     }
   }),
+  adminGetFcmStatus: defineAction({
+    description: "Admin: reports only whether an FCM service-account JSON is configured for call push (set / not set) — never the value itself.",
+    privileged: [privileged.getFcmServiceAccountStatus],
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      password: import_zod.z.string().min(1).max(100)
+    }),
+    response: import_zod.z.object({ configured: import_zod.z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await requireAdmin(db, args.userId, args.password);
+      const { configured } = await ctx.executePrivileged(privileged.getFcmServiceAccountStatus, {});
+      return { configured };
+    }
+  }),
+  adminSetFcmServiceAccount: defineAction({
+    description: "Admin: saves the Firebase service-account JSON the owner pasted into privileged storage, where the call-push code reads it. The value is write-only: no action ever returns it.",
+    privileged: [privileged.setFcmServiceAccountJson],
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      password: import_zod.z.string().min(1).max(100),
+      serviceAccountJson: import_zod.z.string().min(1).max(65536)
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await requireAdmin(db, args.userId, args.password);
+      if (!parseFcmServiceAccount(args.serviceAccountJson)) {
+        throw new Error("invalid_fcm_json");
+      }
+      await ctx.executePrivileged(privileged.setFcmServiceAccountJson, {
+        serviceAccountJson: args.serviceAccountJson
+      });
+      fcmConfigFetched = false;
+      fcmConfigCache = null;
+      fcmTokenCache = null;
+      return { ok: true };
+    }
+  }),
   sendSupportMessage: defineAction({
     description: "Sends a support message to the admin; the user sees the reply in the Support section.",
     request: import_zod.z.object({
@@ -30812,7 +30861,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v8/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v9/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
