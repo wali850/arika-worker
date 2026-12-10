@@ -27925,7 +27925,7 @@ var posts = import_sqlite_core.sqliteTable("posts", {
 var paymentRequests = import_sqlite_core.sqliteTable("payment_requests", {
   id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
   userId: import_sqlite_core.integer("user_id").notNull(),
-  kind: import_sqlite_core.text("kind", { enum: ["verify", "boost"] }).notNull().default("verify"),
+  kind: import_sqlite_core.text("kind", { enum: ["verify", "boost", "coins"] }).notNull().default("verify"),
   postId: import_sqlite_core.integer("post_id"),
   days: import_sqlite_core.integer("days").notNull().default(0),
   note: import_sqlite_core.text("note").notNull().default(""),
@@ -28051,6 +28051,58 @@ var calls = import_sqlite_core.sqliteTable("calls", {
   createdAt: ts("created_at"),
   updatedAt: ts("updated_at")
 });
+var liveStreams = import_sqlite_core.sqliteTable("live_streams", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  hostId: import_sqlite_core.integer("host_id").notNull(),
+  title: import_sqlite_core.text("title").notNull().default(""),
+  status: import_sqlite_core.text("status", { enum: ["live", "ended"] }).notNull().default("live"),
+  ageConfirmed: import_sqlite_core.integer("age_confirmed", { mode: "boolean" }).notNull().default(false),
+  likeCount: import_sqlite_core.integer("like_count").notNull().default(0),
+  startedAt: ts("started_at"),
+  endedAt: import_sqlite_core.integer("ended_at", { mode: "timestamp_ms" })
+});
+var liveViewers = import_sqlite_core.sqliteTable("live_viewers", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  liveId: import_sqlite_core.integer("live_id").notNull(),
+  userId: import_sqlite_core.integer("user_id").notNull(),
+  status: import_sqlite_core.text("status", { enum: ["watching", "left"] }).notNull().default("watching"),
+  sdpOffer: import_sqlite_core.text("sdp_offer"),
+  sdpAnswer: import_sqlite_core.text("sdp_answer"),
+  createdAt: ts("created_at"),
+  updatedAt: ts("updated_at")
+});
+var liveComments = import_sqlite_core.sqliteTable("live_comments", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  liveId: import_sqlite_core.integer("live_id").notNull(),
+  userId: import_sqlite_core.integer("user_id").notNull(),
+  text: import_sqlite_core.text("text").notNull(),
+  createdAt: ts("created_at")
+});
+var liveGifts = import_sqlite_core.sqliteTable("live_gifts", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  liveId: import_sqlite_core.integer("live_id").notNull(),
+  senderId: import_sqlite_core.integer("sender_id").notNull(),
+  hostId: import_sqlite_core.integer("host_id").notNull(),
+  giftKey: import_sqlite_core.text("gift_key").notNull(),
+  coins: import_sqlite_core.integer("coins").notNull(),
+  createdAt: ts("created_at")
+});
+var liveIce = import_sqlite_core.sqliteTable("live_ice", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  liveId: import_sqlite_core.integer("live_id").notNull(),
+  viewerRowId: import_sqlite_core.integer("viewer_row_id").notNull(),
+  fromUserId: import_sqlite_core.integer("from_user_id").notNull(),
+  candidate: import_sqlite_core.text("candidate").notNull(),
+  createdAt: ts("created_at")
+});
+var coinWallets = import_sqlite_core.sqliteTable("coin_wallets", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  userId: import_sqlite_core.integer("user_id").notNull(),
+  coins: import_sqlite_core.integer("coins").notNull().default(0),
+  diamonds: import_sqlite_core.integer("diamonds").notNull().default(0),
+  createdAt: ts("created_at"),
+  updatedAt: ts("updated_at")
+});
 var iceCandidates = import_sqlite_core.sqliteTable("ice_candidates", {
   id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
   callId: import_sqlite_core.integer("call_id").notNull(),
@@ -28153,9 +28205,78 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
+var CLIENT_VERSION = 11;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
+var GIFT_CATALOG = {
+  rose: 1,
+  heart: 5,
+  coffee: 10,
+  star: 25,
+  crown: 99,
+  rocket: 299,
+  gem: 499,
+  trophy: 999
+};
+var COIN_PACKAGES = [
+  { coins: 100, priceAfn: 80 },
+  { coins: 500, priceAfn: 350 },
+  { coins: 1000, priceAfn: 650 },
+  { coins: 5000, priceAfn: 2900 }
+];
+var WELCOME_COINS = 50;
+async function ensureWallet(db, userId) {
+  const [w] = await db.select().from(coinWallets).where(import_drizzle_orm2.eq(coinWallets.userId, userId));
+  if (w)
+    return w;
+  const [row] = await db.insert(coinWallets).values({ userId, coins: WELCOME_COINS, diamonds: 0 }).returning();
+  if (!row)
+    throw new Error("wallet failed");
+  return row;
+}
+var liveOut = import_zod.z.object({
+  id: import_zod.z.number(),
+  host: userOut,
+  title: import_zod.z.string(),
+  status: import_zod.z.enum(["live", "ended"]),
+  viewerCount: import_zod.z.number(),
+  likeCount: import_zod.z.number(),
+  giftCoins: import_zod.z.number(),
+  startedAt: import_zod.z.string(),
+  endedAt: import_zod.z.string().nullable()
+});
+async function toLiveOut(ctx, db, row) {
+  const [host] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, row.hostId));
+  const viewers = await db.select().from(liveViewers).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(liveViewers.liveId, row.id), import_drizzle_orm2.eq(liveViewers.status, "watching")));
+  const active = viewers.filter((v) => Date.now() - v.updatedAt.getTime() < 30000).length;
+  const gifts = await db.select().from(liveGifts).where(import_drizzle_orm2.eq(liveGifts.liveId, row.id));
+  return {
+    id: row.id,
+    host: host ? await toUserOut(ctx, host) : {
+      id: row.hostId,
+      name: "?",
+      username: "",
+      email: "",
+      phone: null,
+      bio: "",
+      avatarUrl: null,
+      color: "#1877F2",
+      verified: false,
+      role: "user",
+      banned: false,
+      online: false,
+      lastSeenAt: new Date(0).toISOString()
+    },
+    title: row.title,
+    status: row.status,
+    viewerCount: active,
+    likeCount: row.likeCount,
+    giftCoins: gifts.reduce((s, g) => s + g.coins, 0),
+    startedAt: row.startedAt.toISOString(),
+    endedAt: row.endedAt ? row.endedAt.toISOString() : null
+  };
+}
 async function getSetting(db, key) {
   const [row] = await db.select().from(appSettings).where(import_drizzle_orm2.eq(appSettings.key, key));
   return row?.value ?? null;
@@ -28354,13 +28475,13 @@ var Actions = {
     }
   }),
   createProfile: defineAction({
-    description: "Creates a new account with a display name, unique username, an email and password used for sign-in, a phone number used for WhatsApp chats, and an optional bio. Only a salted hash of the password is stored.",
+    description: "Creates a new account. Email, password and phone are OPTIONAL so older app versions that do not send them can still register (the current app always sends all three and validates them itself): an account created without a password has none until its first sign-in sets one, exactly like legacy accounts. Only a salted hash of the password is stored.",
     request: import_zod.z.object({
       name: import_zod.z.string().trim().min(1).max(60),
       username: import_zod.z.string().trim().min(2).max(30),
-      email: emailIn,
-      password: import_zod.z.string().min(4).max(100),
-      phone: phoneIn,
+      email: import_zod.z.string().trim().max(120).default(""),
+      password: import_zod.z.string().max(100).default(""),
+      phone: import_zod.z.string().trim().max(24).default(""),
       bio: import_zod.z.string().trim().max(160).default(""),
       photo: mediaIn
     }),
@@ -28372,12 +28493,20 @@ var Actions = {
       }
       const existing = await db.select().from(users);
       const email = normalizeEmail(args.email);
-      if (existing.some((u) => u.email !== "" && normalizeEmail(u.email) === email)) {
+      if (email !== "" && !/.+@.+\..+/.test(email)) {
+        throw new Error("invalid_email");
+      }
+      if (email !== "" && existing.some((u) => u.email !== "" && normalizeEmail(u.email) === email)) {
         throw new Error("email_in_use");
       }
       const phone = normalizePhone(args.phone);
-      if (existing.some((u) => u.phone != null && phoneKey(u.phone) === phoneKey(phone))) {
+      if (phone !== "" && !isValidPhone(phone))
+        throw new Error("invalid_phone");
+      if (phone !== "" && existing.some((u) => u.phone != null && phoneKey(u.phone) === phoneKey(phone))) {
         throw new Error("phone_in_use");
+      }
+      if (args.password !== "" && args.password.length < 4) {
+        throw new Error("password_too_short");
       }
       let username = args.username.toLowerCase().replace(/[^a-z0-9_.]/g, "");
       if (!username)
@@ -28389,16 +28518,19 @@ var Actions = {
         username = `${base}${n}`;
       }
       const color = PALETTE[existing.length % PALETTE.length] ?? "#1877F2";
-      const isOwner = email === ADMIN_EMAIL;
+      const isOwner = email !== "" && email === ADMIN_EMAIL;
       const avatarKey = await storeMedia(ctx, args.photo);
-      const salt = newSalt();
-      const passwordHash = `${salt}:${await hashAdminPassword(args.password, salt)}`;
+      let passwordHash = null;
+      if (args.password !== "") {
+        const salt = newSalt();
+        passwordHash = `${salt}:${await hashAdminPassword(args.password, salt)}`;
+      }
       const [row] = await db.insert(users).values({
         name: args.name,
         username,
         email,
         passwordHash,
-        phone,
+        phone: phone === "" ? null : phone,
         bio: args.bio,
         avatarKey,
         color,
@@ -28409,6 +28541,33 @@ var Actions = {
         throw new Error("createProfile failed");
       ctx.invalidateQueries();
       return { user: await toUserOut(ctx, row) };
+    }
+  }),
+  findByEmail: defineAction({
+    description: "LEGACY bridge for old app versions that signed in by email alone, before passwords existed: returns the account for an email ONLY when that account has never set a password. Accounts with a password are never returned here (needsPassword: true) — they must use signIn — so restoring this does not reopen password accounts to email-only entry.",
+    request: import_zod.z.object({ email: import_zod.z.string().trim().max(120) }),
+    response: import_zod.z.object({ user: userOut.nullable(), needsPassword: import_zod.z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await ensureAdminRole(db);
+      const email = normalizeEmail(args.email);
+      if (email === "")
+        return { user: null, needsPassword: false };
+      const rows = await db.select().from(users);
+      const found = rows.find((u) => u.email !== "" && normalizeEmail(u.email) === email);
+      if (!found)
+        return { user: null, needsPassword: false };
+      if (found.passwordHash)
+        return { user: null, needsPassword: true };
+      return { user: await toUserOut(ctx, found), needsPassword: false };
+    }
+  }),
+  getClientInfo: defineAction({
+    description: "Returns the current client version the server expects. A running app whose bundled version is older reloads itself once, so phones never stay stuck on a stale cached copy of the app.",
+    request: import_zod.z.object({}),
+    response: import_zod.z.object({ clientVersion: import_zod.z.number() }),
+    async handler() {
+      return { clientVersion: CLIENT_VERSION };
     }
   }),
   signIn: defineAction({
@@ -28626,11 +28785,12 @@ var Actions = {
     }
   }),
   getFeed: defineAction({
-    description: "Returns posts for the main feed, or for one group or page when scoped.",
+    description: "Returns posts for the main feed (For You), only from people the viewer follows or is friends with when followingOnly is set (TikTok Following feed), or for one group or page when scoped.",
     request: import_zod.z.object({
       userId: import_zod.z.number().int().positive(),
       groupId: import_zod.z.number().int().positive().optional(),
-      pageId: import_zod.z.number().int().positive().optional()
+      pageId: import_zod.z.number().int().positive().optional(),
+      followingOnly: import_zod.z.boolean().optional()
     }),
     response: import_zod.z.object({ posts: import_zod.z.array(postOut) }),
     async handler(ctx, args) {
@@ -28644,6 +28804,24 @@ var Actions = {
       } else {
         const all = await db.select().from(posts).orderBy(import_drizzle_orm2.desc(posts.id)).limit(60);
         rows = all.filter((p) => p.groupId == null && p.pageId == null);
+        if (args.followingOnly) {
+          const fls = await db.select().from(follows);
+          const frs = await db.select().from(friendships);
+          const circle = new Set([args.userId]);
+          for (const f of fls) {
+            if (f.followerId === args.userId)
+              circle.add(f.followeeId);
+          }
+          for (const f of frs) {
+            if (f.status !== "accepted")
+              continue;
+            if (f.requesterId === args.userId)
+              circle.add(f.addresseeId);
+            if (f.addresseeId === args.userId)
+              circle.add(f.requesterId);
+          }
+          rows = rows.filter((p) => circle.has(p.authorId));
+        }
         const now = Date.now();
         rows = [...rows].sort((a, b) => {
           const ab = a.boostedUntil != null && a.boostedUntil.getTime() > now ? 1 : 0;
@@ -29500,7 +29678,7 @@ var Actions = {
     response: import_zod.z.object({
       requests: import_zod.z.array(import_zod.z.object({
         id: import_zod.z.number(),
-        kind: import_zod.z.enum(["verify", "boost"]),
+        kind: import_zod.z.enum(["verify", "boost", "coins"]),
         postId: import_zod.z.number().nullable(),
         days: import_zod.z.number(),
         note: import_zod.z.string(),
@@ -29587,6 +29765,7 @@ var Actions = {
         adminReply: import_zod.z.string().nullable(),
         createdAt: import_zod.z.string()
       })),
+      lives: import_zod.z.array(liveOut),
       users: import_zod.z.array(userOut.extend({
         postCount: import_zod.z.number(),
         friendCount: import_zod.z.number(),
@@ -29594,7 +29773,7 @@ var Actions = {
       })),
       requests: import_zod.z.array(import_zod.z.object({
         id: import_zod.z.number(),
-        kind: import_zod.z.enum(["verify", "boost"]),
+        kind: import_zod.z.enum(["verify", "boost", "coins"]),
         userId: import_zod.z.number(),
         userName: import_zod.z.string(),
         userUsername: import_zod.z.string(),
@@ -29616,6 +29795,10 @@ var Actions = {
       const frs = await db.select().from(friendships);
       const reqs = await db.select().from(paymentRequests).orderBy(import_drizzle_orm2.desc(paymentRequests.id)).limit(100);
       const tickets = await db.select().from(supportMessages).orderBy(import_drizzle_orm2.desc(supportMessages.id)).limit(100);
+      const liveRows = await db.select().from(liveStreams).where(import_drizzle_orm2.eq(liveStreams.status, "live")).orderBy(import_drizzle_orm2.desc(liveStreams.id)).limit(50);
+      const liveOuts = [];
+      for (const lr of liveRows)
+        liveOuts.push(await toLiveOut(ctx, db, lr));
       const userMap = new Map(users2.map((u) => [u.id, u]));
       const outs = await toUserOuts(ctx, users2);
       const outById = new Map(outs.map((o) => [o.id, o]));
@@ -29629,6 +29812,7 @@ var Actions = {
           pendingRequests: reqs.filter((r) => r.status === "pending").length,
           supportOpen: tickets.filter((tk) => tk.status === "open").length
         },
+        lives: liveOuts,
         support: tickets.map((tk) => {
           const u = userMap.get(tk.userId);
           return {
@@ -29687,6 +29871,10 @@ var Actions = {
       await db.update(paymentRequests).set({ status: args.approve ? "approved" : "rejected", decidedAt: new Date }).where(import_drizzle_orm2.eq(paymentRequests.id, args.requestId));
       if (args.approve && req.kind === "verify") {
         await db.update(users).set({ verified: true }).where(import_drizzle_orm2.eq(users.id, req.userId));
+      }
+      if (args.approve && req.kind === "coins") {
+        const w = await ensureWallet(db, req.userId);
+        await db.update(coinWallets).set({ coins: w.coins + req.days, updatedAt: new Date }).where(import_drizzle_orm2.eq(coinWallets.userId, req.userId));
       }
       if (args.approve && req.kind === "boost" && req.postId != null) {
         const [post] = await db.select().from(posts).where(import_drizzle_orm2.eq(posts.id, req.postId));
@@ -29777,6 +29965,13 @@ var Actions = {
         db.delete(pageFollowers).where(import_drizzle_orm2.eq(pageFollowers.userId, t)),
         db.delete(paymentRequests).where(import_drizzle_orm2.eq(paymentRequests.userId, t)),
         db.delete(supportMessages).where(import_drizzle_orm2.eq(supportMessages.userId, t)),
+        db.delete(coinWallets).where(import_drizzle_orm2.eq(coinWallets.userId, t)),
+        db.delete(liveComments).where(import_drizzle_orm2.eq(liveComments.userId, t)),
+        db.delete(liveGifts).where(import_drizzle_orm2.eq(liveGifts.senderId, t)),
+        db.delete(liveGifts).where(import_drizzle_orm2.eq(liveGifts.hostId, t)),
+        db.delete(liveViewers).where(import_drizzle_orm2.eq(liveViewers.userId, t)),
+        db.delete(liveIce).where(import_drizzle_orm2.eq(liveIce.fromUserId, t)),
+        db.delete(liveStreams).where(import_drizzle_orm2.eq(liveStreams.hostId, t)),
         db.delete(iceCandidates).where(import_drizzle_orm2.eq(iceCandidates.fromUserId, t)),
         ...myPostIds.length ? [
           db.delete(likes).where(import_drizzle_orm2.inArray(likes.postId, myPostIds)),
@@ -29920,10 +30115,494 @@ var Actions = {
       ctx.invalidateQueries();
       return { ok: true };
     }
+  }),
+  getReels: defineAction({
+    description: "Returns video posts for the TikTok-style vertical Reels feed, newest first.",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
+    response: import_zod.z.object({ posts: import_zod.z.array(postOut) }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const all = await db.select().from(posts).orderBy(import_drizzle_orm2.desc(posts.id)).limit(120);
+      const rows = all.filter((p) => p.videoKey != null && p.groupId == null && p.pageId == null).slice(0, 60);
+      return { posts: await buildPosts(ctx, db, args.userId, rows) };
+    }
+  }),
+  getDiscover: defineAction({
+    description: "Discover (Explore) data: the most-liked posts as trending, plus trending hashtags counted from real post texts.",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
+    response: import_zod.z.object({
+      posts: import_zod.z.array(postOut),
+      tags: import_zod.z.array(import_zod.z.object({ tag: import_zod.z.string(), count: import_zod.z.number() }))
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const all = await db.select().from(posts).orderBy(import_drizzle_orm2.desc(posts.id)).limit(120);
+      const main = all.filter((p) => p.groupId == null && p.pageId == null);
+      const built = await buildPosts(ctx, db, args.userId, main);
+      const trending = [...built].sort((a, b) => b.likeCount + b.commentCount - (a.likeCount + a.commentCount)).slice(0, 20);
+      const counts = new Map;
+      for (const p of main) {
+        for (const m of p.text.matchAll(/#([\p{L}\p{N}_]+)/gu)) {
+          const tag = (m[1] ?? "").toLowerCase();
+          if (tag)
+            counts.set(tag, (counts.get(tag) ?? 0) + 1);
+        }
+      }
+      const tags = [...counts.entries()].map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count).slice(0, 12);
+      return { posts: trending, tags };
+    }
+  }),
+  getWallet: defineAction({
+    description: "Returns the viewer's coin wallet: coin balance, diamonds earned from gifts, the coin packages for sale, and recent gift history. A new wallet starts with free welcome coins.",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
+    response: import_zod.z.object({
+      coins: import_zod.z.number(),
+      diamonds: import_zod.z.number(),
+      welcomeCoins: import_zod.z.number(),
+      packages: import_zod.z.array(import_zod.z.object({ coins: import_zod.z.number(), priceAfn: import_zod.z.number() })),
+      hesabpayNumber: import_zod.z.string(),
+      history: import_zod.z.array(import_zod.z.object({
+        id: import_zod.z.number(),
+        giftKey: import_zod.z.string(),
+        coins: import_zod.z.number(),
+        direction: import_zod.z.enum(["sent", "received"]),
+        otherName: import_zod.z.string(),
+        createdAt: import_zod.z.string()
+      }))
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const w = await ensureWallet(db, args.userId);
+      const gifts = await db.select().from(liveGifts).orderBy(import_drizzle_orm2.desc(liveGifts.id)).limit(100);
+      const mine = gifts.filter((g) => g.senderId === args.userId || g.hostId === args.userId).slice(0, 30);
+      const users2 = await loadUsers(db);
+      return {
+        coins: w.coins,
+        diamonds: w.diamonds,
+        welcomeCoins: WELCOME_COINS,
+        packages: COIN_PACKAGES,
+        hesabpayNumber: HESABPAY_NUMBER,
+        history: mine.map((g) => ({
+          id: g.id,
+          giftKey: g.giftKey,
+          coins: g.coins,
+          direction: g.senderId === args.userId ? "sent" : "received",
+          otherName: (g.senderId === args.userId ? users2.get(g.hostId)?.name : users2.get(g.senderId)?.name) ?? "?",
+          createdAt: g.createdAt.toISOString()
+        }))
+      };
+    }
+  }),
+  requestCoins: defineAction({
+    description: "Submits a coin-package purchase request after the user pays via HesabPay; coins are credited only when the admin approves it.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      coins: import_zod.z.number().int().positive(),
+      note: import_zod.z.string().trim().max(300).default("")
+    }),
+    response: import_zod.z.object({ id: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      if (!COIN_PACKAGES.some((p) => p.coins === args.coins)) {
+        throw new Error("unknown_package");
+      }
+      const pending = await db.select().from(paymentRequests).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(paymentRequests.userId, args.userId), import_drizzle_orm2.eq(paymentRequests.kind, "coins"), import_drizzle_orm2.eq(paymentRequests.status, "pending")));
+      if (pending.length)
+        throw new Error("request_pending");
+      const [row] = await db.insert(paymentRequests).values({
+        userId: args.userId,
+        kind: "coins",
+        days: args.coins,
+        note: args.note
+      }).returning({ id: paymentRequests.id });
+      if (!row)
+        throw new Error("requestCoins failed");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    }
+  }),
+  startLive: defineAction({
+    description: "Starts a TikTok-style LIVE for the host. The host must confirm they are 18+. Any earlier live by the same host is ended first.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      title: import_zod.z.string().trim().max(120).default(""),
+      ageConfirmed: import_zod.z.boolean()
+    }),
+    response: import_zod.z.object({ live: liveOut }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      if (!args.ageConfirmed)
+        throw new Error("age_not_confirmed");
+      await db.update(liveStreams).set({ status: "ended", endedAt: new Date }).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(liveStreams.hostId, args.userId), import_drizzle_orm2.eq(liveStreams.status, "live")));
+      const [row] = await db.insert(liveStreams).values({
+        hostId: args.userId,
+        title: args.title,
+        status: "live",
+        ageConfirmed: true
+      }).returning();
+      if (!row)
+        throw new Error("startLive failed");
+      ctx.invalidateQueries();
+      return { live: await toLiveOut(ctx, db, row) };
+    }
+  }),
+  endLive: defineAction({
+    description: "Ends a LIVE. Only its host can end it this way; the admin uses adminEndLive.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      liveId: import_zod.z.number().int().positive()
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [live] = await db.select().from(liveStreams).where(import_drizzle_orm2.eq(liveStreams.id, args.liveId));
+      if (!live || live.hostId !== args.userId)
+        throw new Error("live not found");
+      await db.update(liveStreams).set({ status: "ended", endedAt: new Date }).where(import_drizzle_orm2.eq(liveStreams.id, args.liveId));
+      await db.update(liveViewers).set({ status: "left" }).where(import_drizzle_orm2.eq(liveViewers.liveId, args.liveId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  adminEndLive: defineAction({
+    description: "Admin: ends any LIVE immediately (policy enforcement).",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      password: import_zod.z.string().min(1).max(100),
+      liveId: import_zod.z.number().int().positive()
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await requireAdmin(db, args.userId, args.password);
+      await db.update(liveStreams).set({ status: "ended", endedAt: new Date }).where(import_drizzle_orm2.eq(liveStreams.id, args.liveId));
+      await db.update(liveViewers).set({ status: "left" }).where(import_drizzle_orm2.eq(liveViewers.liveId, args.liveId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  getLives: defineAction({
+    description: "Lists currently-live streams (newest first) plus the viewer's own active live if any.",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
+    response: import_zod.z.object({ lives: import_zod.z.array(liveOut) }),
+    async handler(ctx) {
+      const db = ctx.db();
+      const rows = await db.select().from(liveStreams).where(import_drizzle_orm2.eq(liveStreams.status, "live")).orderBy(import_drizzle_orm2.desc(liveStreams.id)).limit(50);
+      const out = [];
+      for (const r of rows)
+        out.push(await toLiveOut(ctx, db, r));
+      return { lives: out };
+    }
+  }),
+  joinLive: defineAction({
+    description: "Joins a LIVE as a viewer (or refreshes the viewer's existing seat) and returns the viewer seat id used for WebRTC signaling.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      liveId: import_zod.z.number().int().positive()
+    }),
+    response: import_zod.z.object({ viewerRowId: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [live] = await db.select().from(liveStreams).where(import_drizzle_orm2.eq(liveStreams.id, args.liveId));
+      if (!live || live.status !== "live")
+        throw new Error("live_ended");
+      const existing = await db.select().from(liveViewers).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(liveViewers.liveId, args.liveId), import_drizzle_orm2.eq(liveViewers.userId, args.userId)));
+      const seat = existing[0];
+      if (seat) {
+        await db.update(liveViewers).set({ status: "watching", updatedAt: new Date }).where(import_drizzle_orm2.eq(liveViewers.id, seat.id));
+        return { viewerRowId: seat.id };
+      }
+      const [row] = await db.insert(liveViewers).values({ liveId: args.liveId, userId: args.userId, status: "watching" }).returning({ id: liveViewers.id });
+      if (!row)
+        throw new Error("joinLive failed");
+      ctx.invalidateQueries();
+      return { viewerRowId: row.id };
+    }
+  }),
+  leaveLive: defineAction({
+    description: "Leaves a LIVE: the viewer's seat is marked left so they stop counting as watching.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      liveId: import_zod.z.number().int().positive()
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await db.update(liveViewers).set({ status: "left", updatedAt: new Date }).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(liveViewers.liveId, args.liveId), import_drizzle_orm2.eq(liveViewers.userId, args.userId)));
+      return { ok: true };
+    }
+  }),
+  getLiveState: defineAction({
+    description: "Poll for a LIVE room: live info, new comments and gifts since the given ids, the viewer's WebRTC offer (for viewers) and new ICE candidates addressed to the caller.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      liveId: import_zod.z.number().int().positive(),
+      sinceCommentId: import_zod.z.number().int().min(0).default(0),
+      sinceGiftId: import_zod.z.number().int().min(0).default(0),
+      sinceIceId: import_zod.z.number().int().min(0).default(0)
+    }),
+    response: import_zod.z.object({
+      live: liveOut,
+      comments: import_zod.z.array(import_zod.z.object({
+        id: import_zod.z.number(),
+        authorId: import_zod.z.number(),
+        authorName: import_zod.z.string(),
+        authorColor: import_zod.z.string(),
+        authorAvatarUrl: import_zod.z.string().nullable(),
+        authorVerified: import_zod.z.boolean(),
+        text: import_zod.z.string(),
+        createdAt: import_zod.z.string()
+      })),
+      gifts: import_zod.z.array(import_zod.z.object({
+        id: import_zod.z.number(),
+        senderId: import_zod.z.number(),
+        senderName: import_zod.z.string(),
+        giftKey: import_zod.z.string(),
+        coins: import_zod.z.number(),
+        createdAt: import_zod.z.string()
+      })),
+      myOfferSdp: import_zod.z.string().nullable(),
+      ice: import_zod.z.array(import_zod.z.object({ id: import_zod.z.number(), candidate: import_zod.z.string() }))
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [live] = await db.select().from(liveStreams).where(import_drizzle_orm2.eq(liveStreams.id, args.liveId));
+      if (!live)
+        throw new Error("live not found");
+      const seats = await db.select().from(liveViewers).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(liveViewers.liveId, args.liveId), import_drizzle_orm2.eq(liveViewers.userId, args.userId)));
+      const mySeat = seats[0];
+      if (mySeat && live.status === "live" && live.hostId !== args.userId) {
+        await db.update(liveViewers).set({ updatedAt: new Date }).where(import_drizzle_orm2.eq(liveViewers.id, mySeat.id));
+      }
+      const users2 = await loadUsers(db);
+      const commentRows = await db.select().from(liveComments).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(liveComments.liveId, args.liveId), import_drizzle_orm2.gt(liveComments.id, args.sinceCommentId))).orderBy(liveComments.id).limit(100);
+      const giftRows = await db.select().from(liveGifts).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(liveGifts.liveId, args.liveId), import_drizzle_orm2.gt(liveGifts.id, args.sinceGiftId))).orderBy(liveGifts.id).limit(100);
+      const iceRows = mySeat ? await db.select().from(liveIce).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(liveIce.liveId, args.liveId), import_drizzle_orm2.eq(liveIce.viewerRowId, mySeat.id), import_drizzle_orm2.ne(liveIce.fromUserId, args.userId), import_drizzle_orm2.gt(liveIce.id, args.sinceIceId))).orderBy(liveIce.id).limit(100) : [];
+      return {
+        live: await toLiveOut(ctx, db, live),
+        comments: await Promise.all(commentRows.map(async (c) => {
+          const a = users2.get(c.userId);
+          return {
+            id: c.id,
+            authorId: c.userId,
+            authorName: a?.name ?? "?",
+            authorColor: a?.color ?? "#1877F2",
+            authorAvatarUrl: await mediaUrl(ctx, a?.avatarKey ?? null),
+            authorVerified: a?.verified ?? false,
+            text: c.text,
+            createdAt: c.createdAt.toISOString()
+          };
+        })),
+        gifts: giftRows.map((g) => ({
+          id: g.id,
+          senderId: g.senderId,
+          senderName: users2.get(g.senderId)?.name ?? "?",
+          giftKey: g.giftKey,
+          coins: g.coins,
+          createdAt: g.createdAt.toISOString()
+        })),
+        myOfferSdp: mySeat?.sdpOffer ?? null,
+        ice: iceRows.map((i) => ({ id: i.id, candidate: i.candidate }))
+      };
+    }
+  }),
+  hostPollLive: defineAction({
+    description: "Host-side poll for a LIVE: viewer seats with their WebRTC answers, plus new ICE candidates from viewers.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      liveId: import_zod.z.number().int().positive(),
+      sinceIceId: import_zod.z.number().int().min(0).default(0)
+    }),
+    response: import_zod.z.object({
+      watchers: import_zod.z.array(import_zod.z.object({
+        viewerRowId: import_zod.z.number(),
+        userId: import_zod.z.number(),
+        answerSdp: import_zod.z.string().nullable(),
+        hasOffer: import_zod.z.boolean()
+      })),
+      ice: import_zod.z.array(import_zod.z.object({ id: import_zod.z.number(), viewerRowId: import_zod.z.number(), candidate: import_zod.z.string() }))
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [live] = await db.select().from(liveStreams).where(import_drizzle_orm2.eq(liveStreams.id, args.liveId));
+      if (!live || live.hostId !== args.userId)
+        throw new Error("live not found");
+      const seats = await db.select().from(liveViewers).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(liveViewers.liveId, args.liveId), import_drizzle_orm2.eq(liveViewers.status, "watching")));
+      const fresh = seats.filter((v) => Date.now() - v.updatedAt.getTime() < 30000);
+      const iceRows = await db.select().from(liveIce).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(liveIce.liveId, args.liveId), import_drizzle_orm2.ne(liveIce.fromUserId, args.userId), import_drizzle_orm2.gt(liveIce.id, args.sinceIceId))).orderBy(liveIce.id).limit(200);
+      return {
+        watchers: fresh.map((v) => ({
+          viewerRowId: v.id,
+          userId: v.userId,
+          answerSdp: v.sdpAnswer,
+          hasOffer: v.sdpOffer != null
+        })),
+        ice: iceRows.map((i) => ({
+          id: i.id,
+          viewerRowId: i.viewerRowId,
+          candidate: i.candidate
+        }))
+      };
+    }
+  }),
+  setLiveOffer: defineAction({
+    description: "Host: stores the WebRTC offer for one viewer seat of their LIVE.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      liveId: import_zod.z.number().int().positive(),
+      viewerRowId: import_zod.z.number().int().positive(),
+      offerSdp: import_zod.z.string().min(1).max(60000)
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [live] = await db.select().from(liveStreams).where(import_drizzle_orm2.eq(liveStreams.id, args.liveId));
+      if (!live || live.hostId !== args.userId)
+        throw new Error("live not found");
+      await db.update(liveViewers).set({ sdpOffer: args.offerSdp, sdpAnswer: null, updatedAt: new Date }).where(import_drizzle_orm2.eq(liveViewers.id, args.viewerRowId));
+      return { ok: true };
+    }
+  }),
+  setLiveAnswer: defineAction({
+    description: "Viewer: stores the WebRTC answer for their own seat in a LIVE.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      liveId: import_zod.z.number().int().positive(),
+      answerSdp: import_zod.z.string().min(1).max(60000)
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await db.update(liveViewers).set({ sdpAnswer: args.answerSdp, updatedAt: new Date }).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(liveViewers.liveId, args.liveId), import_drizzle_orm2.eq(liveViewers.userId, args.userId)));
+      return { ok: true };
+    }
+  }),
+  addLiveIce: defineAction({
+    description: "Adds one WebRTC ICE candidate for a LIVE viewer seat (host or viewer side).",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      liveId: import_zod.z.number().int().positive(),
+      viewerRowId: import_zod.z.number().int().positive(),
+      candidate: import_zod.z.string().min(1).max(4000)
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await db.insert(liveIce).values({
+        liveId: args.liveId,
+        viewerRowId: args.viewerRowId,
+        fromUserId: args.userId,
+        candidate: args.candidate
+      });
+      return { ok: true };
+    }
+  }),
+  sendLiveComment: defineAction({
+    description: "Sends a comment into a LIVE room's live chat.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      liveId: import_zod.z.number().int().positive(),
+      text: import_zod.z.string().trim().min(1).max(300)
+    }),
+    response: import_zod.z.object({ id: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const [live] = await db.select().from(liveStreams).where(import_drizzle_orm2.eq(liveStreams.id, args.liveId));
+      if (!live || live.status !== "live")
+        throw new Error("live_ended");
+      const [row] = await db.insert(liveComments).values({ liveId: args.liveId, userId: args.userId, text: args.text }).returning({ id: liveComments.id });
+      if (!row)
+        throw new Error("sendLiveComment failed");
+      return { id: row.id };
+    }
+  }),
+  tapLiveLike: defineAction({
+    description: "Adds one heart/like tap to a LIVE's like counter.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      liveId: import_zod.z.number().int().positive()
+    }),
+    response: import_zod.z.object({ likeCount: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [live] = await db.select().from(liveStreams).where(import_drizzle_orm2.eq(liveStreams.id, args.liveId));
+      if (!live || live.status !== "live")
+        throw new Error("live_ended");
+      const next = live.likeCount + 1;
+      await db.update(liveStreams).set({ likeCount: next }).where(import_drizzle_orm2.eq(liveStreams.id, args.liveId));
+      return { likeCount: next };
+    }
+  }),
+  sendLiveGift: defineAction({
+    description: "Sends a virtual gift in a LIVE: the catalog price in coins leaves the sender's wallet and the same number of diamonds is credited to the host. Fails with not_enough_coins when the balance is too low.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      liveId: import_zod.z.number().int().positive(),
+      giftKey: import_zod.z.string().min(1).max(40)
+    }),
+    response: import_zod.z.object({ coins: import_zod.z.number(), giftCoins: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const price = GIFT_CATALOG[args.giftKey];
+      if (price == null)
+        throw new Error("unknown_gift");
+      const [live] = await db.select().from(liveStreams).where(import_drizzle_orm2.eq(liveStreams.id, args.liveId));
+      if (!live || live.status !== "live")
+        throw new Error("live_ended");
+      if (live.hostId === args.userId)
+        throw new Error("own_live");
+      const sender = await ensureWallet(db, args.userId);
+      if (sender.coins < price)
+        throw new Error("not_enough_coins");
+      const host = await ensureWallet(db, live.hostId);
+      await db.update(coinWallets).set({ coins: sender.coins - price, updatedAt: new Date }).where(import_drizzle_orm2.eq(coinWallets.userId, args.userId));
+      await db.update(coinWallets).set({ diamonds: host.diamonds + price, updatedAt: new Date }).where(import_drizzle_orm2.eq(coinWallets.userId, live.hostId));
+      await db.insert(liveGifts).values({
+        liveId: args.liveId,
+        senderId: args.userId,
+        hostId: live.hostId,
+        giftKey: args.giftKey,
+        coins: price
+      });
+      const all = await db.select().from(liveGifts).where(import_drizzle_orm2.eq(liveGifts.liveId, args.liveId));
+      ctx.invalidateQueries();
+      return {
+        coins: sender.coins - price,
+        giftCoins: all.reduce((s, g) => s + g.coins, 0)
+      };
+    }
+  }),
+  reportLive: defineAction({
+    description: "Reports a LIVE to the admin as a support message, so policy violations can be reviewed and the live ended.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      liveId: import_zod.z.number().int().positive(),
+      reason: import_zod.z.string().trim().max(500).default("")
+    }),
+    response: import_zod.z.object({ id: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [live] = await db.select().from(liveStreams).where(import_drizzle_orm2.eq(liveStreams.id, args.liveId));
+      if (!live)
+        throw new Error("live not found");
+      const [host] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, live.hostId));
+      const [row] = await db.insert(supportMessages).values({
+        userId: args.userId,
+        subject: `LIVE report #${args.liveId}`,
+        message: `Reported LIVE #${args.liveId} by host ${host?.name ?? "?"} (@${host?.username ?? ""}), title "${live.title}". Reason: ${args.reason || "—"}`
+      }).returning({ id: supportMessages.id });
+      if (!row)
+        throw new Error("reportLive failed");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    }
   })
 };
 
-// ../../tmp/arika-cloudflare-v4/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v5/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
