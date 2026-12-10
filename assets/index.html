@@ -14,8 +14,85 @@
          lives outside the space's routes and fails auth. -->
     <link rel="icon" href="data:," />
     <title>Afghan Media</title>
+    <script>
+      // Boot watchdog: if the app bundle fails to download, is blocked, or
+      // throws before React mounts, the root would stay empty forever — a
+      // silent blank page with nothing to tap. This guard watches the
+      // root; if the app has rendered nothing after a few seconds it
+      // paints a clear error + retry screen (with the captured error
+      // message) instead. It disarms itself the moment the app renders
+      // anything, and if the app arrives late it simply replaces the
+      // fallback.
+      (function () {
+        var bootError = "";
+        window.addEventListener("error", function (e) {
+          if (!bootError && e && e.message) bootError = String(e.message);
+        });
+        window.addEventListener("unhandledrejection", function (e) {
+          if (!bootError && e && e.reason) {
+            bootError = String(
+              (e.reason && e.reason.message) || e.reason,
+            );
+          }
+        });
+        function paint() {
+          var root = document.querySelector("[data-generated-space-root]");
+          if (!root || root.childElementCount > 0) return;
+          var wrap = document.createElement("div");
+          wrap.setAttribute("dir", "rtl");
+          wrap.setAttribute("lang", "ps");
+          wrap.style.cssText =
+            "min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,sans-serif;background:#f0f2f5;color:#1c1e21;";
+          var card = document.createElement("div");
+          card.style.cssText =
+            "max-width:340px;width:100%;background:#ffffff;border-radius:16px;padding:24px;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,0.15);";
+          var h = document.createElement("h1");
+          h.style.cssText = "font-size:18px;font-weight:700;margin:0;";
+          h.textContent = "اپ خلاص نه شو";
+          var p = document.createElement("p");
+          p.style.cssText = "font-size:14px;color:#65676b;margin:8px 0 0;";
+          p.textContent =
+            "ستونزه رامنځته شوه. خپل انټرنېټ وګورئ او بیا هڅه وکړئ. — Something went wrong while loading. Check your connection and try again.";
+          card.appendChild(h);
+          card.appendChild(p);
+          if (bootError) {
+            var small = document.createElement("p");
+            small.style.cssText =
+              "font-size:11px;color:#65676b;margin:8px 0 0;word-break:break-word;";
+            small.textContent = bootError;
+            card.appendChild(small);
+          }
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.style.cssText =
+            "margin-top:16px;width:100%;padding:12px;border:0;border-radius:12px;background:#1877f2;color:#ffffff;font-size:15px;font-weight:700;cursor:pointer;min-height:44px;";
+          btn.textContent = "بیا هڅه وکړئ · Try again";
+          btn.addEventListener("click", function () {
+            window.location.reload();
+          });
+          card.appendChild(btn);
+          wrap.appendChild(card);
+          root.appendChild(wrap);
+        }
+        var ticks = 0;
+        var iv = window.setInterval(function () {
+          ticks++;
+          var root = document.querySelector("[data-generated-space-root]");
+          if (root && root.childElementCount > 0) {
+            window.clearInterval(iv);
+            return;
+          }
+          // 4s when a concrete error was already captured, 12s otherwise
+          // (a slow first load on mobile data still gets its chance).
+          if ((bootError && ticks >= 16) || ticks >= 48) {
+            paint();
+            window.clearInterval(iv);
+          }
+        }, 250);
+      })();
+    </script>
     
-  <link rel="stylesheet" crossorigin href="./assets/index-zpz7429s.css"><script type="module" crossorigin src="./assets/index-3gytdr9f.js"></script><script>
+  <link rel="stylesheet" crossorigin href="./assets/index-44jzj6y1.css"><script type="module" crossorigin src="./assets/index-7s7gbsza.js"></script><script>
     // Arika back-button guard (server-side fix, no APK reinstall needed).
     // The app is a single-page app: tab/chat navigation creates no
     // WebView history, so the Android back button used to exit the app
