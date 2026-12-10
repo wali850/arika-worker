@@ -28123,6 +28123,10 @@ var mediaIn = import_zod.z.object({
   dataBase64: import_zod.z.string().min(1).max(24000000),
   mimeType: import_zod.z.string().min(1).max(120)
 }).optional();
+var videoMediaIn = import_zod.z.object({
+  dataBase64: import_zod.z.string().min(1).max(30000000),
+  mimeType: import_zod.z.string().min(1).max(120)
+}).optional();
 var okOut = import_zod.z.object({ ok: import_zod.z.literal(true) });
 async function toUserOut(ctx, row) {
   return {
@@ -28217,6 +28221,9 @@ function normalizePhone(raw) {
   const cleaned = raw.replace(/[\s\-()]/g, "");
   return cleaned;
 }
+function phoneKey(raw) {
+  return normalizePhone(raw).replace(/^\+/, "");
+}
 function isValidPhone(phone) {
   return /^\+?\d{7,15}$/.test(phone);
 }
@@ -28235,11 +28242,19 @@ async function mediaUrl(ctx, key) {
     return null;
   }
 }
+function base64ToBytes(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0;i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
 async function storeMedia(ctx, media) {
   if (!media)
     return null;
   const key = `media/${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const bytes = Uint8Array.from(atob(media.dataBase64), (c) => c.charCodeAt(0));
+  const bytes = base64ToBytes(media.dataBase64);
   await ctx.blobs.put(key, bytes, { contentType: media.mimeType });
   return key;
 }
@@ -28361,7 +28376,7 @@ var Actions = {
         throw new Error("email_in_use");
       }
       const phone = normalizePhone(args.phone);
-      if (existing.some((u) => u.phone != null && normalizePhone(u.phone) === phone)) {
+      if (existing.some((u) => u.phone != null && phoneKey(u.phone) === phoneKey(phone))) {
         throw new Error("phone_in_use");
       }
       let username = args.username.toLowerCase().replace(/[^a-z0-9_.]/g, "");
@@ -28448,7 +28463,7 @@ var Actions = {
       const db = ctx.db();
       const phone = normalizePhone(args.phone);
       const others = await db.select().from(users).where(import_drizzle_orm2.ne(users.id, args.userId));
-      if (others.some((u) => u.phone != null && normalizePhone(u.phone) === phone)) {
+      if (others.some((u) => u.phone != null && phoneKey(u.phone) === phoneKey(phone))) {
         throw new Error("phone_in_use");
       }
       const [row] = await db.update(users).set({ name: args.name, phone, bio: args.bio }).where(import_drizzle_orm2.eq(users.id, args.userId)).returning();
@@ -28645,7 +28660,7 @@ var Actions = {
       userId: import_zod.z.number().int().positive(),
       text: import_zod.z.string().trim().max(2000).default(""),
       image: mediaIn,
-      video: mediaIn,
+      video: videoMediaIn,
       groupId: import_zod.z.number().int().positive().optional(),
       pageId: import_zod.z.number().int().positive().optional()
     }),
@@ -28655,6 +28670,9 @@ var Actions = {
       await assertNotBanned(db, args.userId);
       if (!args.text && !args.image && !args.video)
         throw new Error("empty post");
+      if (args.video && !args.video.mimeType.startsWith("video/")) {
+        throw new Error("video_required");
+      }
       const imageKey = await storeMedia(ctx, args.image);
       const videoKey = await storeMedia(ctx, args.video);
       const [row] = await db.insert(posts).values({
@@ -29062,7 +29080,7 @@ var Actions = {
       const db = ctx.db();
       const phone = normalizePhone(args.phone);
       const rows = await db.select().from(users);
-      const found = rows.find((u) => u.phone != null && normalizePhone(u.phone) === phone);
+      const found = rows.find((u) => u.phone != null && phoneKey(u.phone) === phoneKey(phone));
       if (!found)
         return { status: "not_found", conversationId: null, user: null };
       if (found.id === args.userId) {
@@ -29905,7 +29923,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v3/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v4/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
