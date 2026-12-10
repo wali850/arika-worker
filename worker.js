@@ -28282,6 +28282,26 @@ var iceCandidates = import_sqlite_core.sqliteTable("ice_candidates", {
   candidate: import_sqlite_core.text("candidate").notNull(),
   createdAt: ts("created_at")
 });
+var soundCatalog = import_sqlite_core.sqliteTable("sound_catalog", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  key: import_sqlite_core.text("key").notNull(),
+  title: import_sqlite_core.text("title").notNull(),
+  artist: import_sqlite_core.text("artist").notNull().default(""),
+  audioUrl: import_sqlite_core.text("audio_url").notNull().default(""),
+  thumbKey: import_sqlite_core.text("thumb_key"),
+  durationSec: import_sqlite_core.integer("duration_sec").notNull().default(0),
+  createdAt: ts("created_at")
+});
+var soundFavorites = import_sqlite_core.sqliteTable("sound_favorites", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  userId: import_sqlite_core.integer("user_id").notNull(),
+  soundKey: import_sqlite_core.text("sound_key").notNull(),
+  title: import_sqlite_core.text("title").notNull().default(""),
+  artist: import_sqlite_core.text("artist").notNull().default(""),
+  audioUrl: import_sqlite_core.text("audio_url").notNull().default(""),
+  thumbKey: import_sqlite_core.text("thumb_key"),
+  createdAt: ts("created_at")
+});
 var deviceTokens = import_sqlite_core.sqliteTable("device_tokens", {
   id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
   userId: import_sqlite_core.integer("user_id").notNull(),
@@ -28358,6 +28378,9 @@ var fxOut = import_zod.z.object({
   stickers: import_zod.z.array(stickerOut),
   texts: import_zod.z.array(textOverlayOut),
   sound: import_zod.z.string(),
+  soundTitle: import_zod.z.string().default(""),
+  soundArtist: import_zod.z.string().default(""),
+  soundUrl: import_zod.z.string().default(""),
   trimStart: import_zod.z.number(),
   trimEnd: import_zod.z.number(),
   speed: import_zod.z.number(),
@@ -28370,6 +28393,9 @@ var EMPTY_FX = {
   stickers: [],
   texts: [],
   sound: "",
+  soundTitle: "",
+  soundArtist: "",
+  soundUrl: "",
   trimStart: 0,
   trimEnd: 0,
   speed: 1,
@@ -28450,7 +28476,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 16;
+var CLIENT_VERSION = 17;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -29044,6 +29070,201 @@ async function buildPosts(ctx, db, viewerId, rows) {
   }
   return out;
 }
+var BUILTIN_SOUNDS = [
+  { key: "rabab-loop", title: "Rabab Loop", artist: "Afghan Media", aliases: "rabab رباب لوپ loop", durationSec: 12 },
+  { key: "tabla-beat", title: "Tabla Beat", artist: "Afghan Media", aliases: "tabla طبلہ طبله beat بیت", durationSec: 10 },
+  { key: "piano-mood", title: "Piano Mood", artist: "Afghan Media", aliases: "piano پیانو mood ماحول", durationSec: 14 },
+  { key: "rain", title: "Rain", artist: "Afghan Media", aliases: "rain باران nature طبیعت", durationSec: 15 }
+];
+var BUILTIN_KEYS = new Set(BUILTIN_SOUNDS.map((s) => s.key));
+var soundOut = import_zod.z.object({
+  key: import_zod.z.string(),
+  title: import_zod.z.string(),
+  artist: import_zod.z.string(),
+  audioUrl: import_zod.z.string(),
+  thumbUrl: import_zod.z.string().nullable(),
+  durationSec: import_zod.z.number(),
+  postCount: import_zod.z.number(),
+  favorite: import_zod.z.boolean(),
+  source: import_zod.z.enum(["builtin", "online", "original"])
+});
+async function collectSounds(ctx, db) {
+  const seeds = BUILTIN_SOUNDS.map((b) => ({
+    key: b.key,
+    title: b.title,
+    artist: b.artist,
+    audioUrl: "",
+    thumbUrl: null,
+    durationSec: b.durationSec,
+    source: "builtin",
+    aliases: b.aliases
+  }));
+  const byKey = new Map(seeds.map((s) => [s.key, s]));
+  const catalog = await db.select().from(soundCatalog);
+  for (const row of catalog) {
+    if (byKey.has(row.key))
+      continue;
+    const seed = {
+      key: row.key,
+      title: row.title,
+      artist: row.artist,
+      audioUrl: row.audioUrl,
+      thumbUrl: await mediaUrl(ctx, row.thumbKey),
+      durationSec: row.durationSec,
+      source: "online"
+    };
+    byKey.set(row.key, seed);
+    seeds.push(seed);
+  }
+  const postRows = await db.select({
+    id: posts.id,
+    authorId: posts.authorId,
+    fx: posts.fx,
+    audioKey: posts.audioKey
+  }).from(posts).orderBy(import_drizzle_orm2.desc(posts.id)).limit(2000);
+  const users2 = await loadUsers(db);
+  for (const p of postRows) {
+    const fx = parseFx(p.fx);
+    if (fx.sound && !byKey.has(fx.sound)) {
+      const seed = {
+        key: fx.sound,
+        title: fx.soundTitle || fx.sound,
+        artist: fx.soundArtist,
+        audioUrl: fx.soundUrl,
+        thumbUrl: null,
+        durationSec: 0,
+        source: "online"
+      };
+      byKey.set(fx.sound, seed);
+      seeds.push(seed);
+    }
+    if (p.audioKey) {
+      const key = `orig-${p.id}`;
+      if (!byKey.has(key)) {
+        const author = users2.get(p.authorId);
+        const seed = {
+          key,
+          title: "",
+          artist: author?.name ?? "",
+          audioUrl: await mediaUrl(ctx, p.audioKey) ?? "",
+          thumbUrl: author?.avatarKey ? await mediaUrl(ctx, author.avatarKey) : null,
+          durationSec: 0,
+          source: "original"
+        };
+        byKey.set(key, seed);
+        seeds.push(seed);
+      }
+    }
+  }
+  return seeds;
+}
+async function soundPostCounts(db) {
+  const counts = new Map;
+  const rows = await db.select({ id: posts.id, fx: posts.fx, audioKey: posts.audioKey }).from(posts).limit(4000);
+  for (const p of rows) {
+    const key = parseFx(p.fx).sound;
+    if (key)
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (p.audioKey) {
+      const key = `orig-${p.id}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+async function favoriteKeys(db, userId) {
+  const rows = await db.select().from(soundFavorites).where(import_drizzle_orm2.eq(soundFavorites.userId, userId));
+  return new Set(rows.map((r) => r.soundKey));
+}
+function withCounts(seeds, counts, favs) {
+  return seeds.map((s) => ({
+    key: s.key,
+    title: s.title,
+    artist: s.artist,
+    audioUrl: s.audioUrl,
+    thumbUrl: s.thumbUrl,
+    durationSec: s.durationSec,
+    postCount: counts.get(s.key) ?? 0,
+    favorite: favs.has(s.key),
+    source: s.source
+  }));
+}
+var normText = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
+async function searchItunes(ctx, db, query) {
+  const ctrl = new AbortController;
+  const timer = setTimeout(() => ctrl.abort(), 7000);
+  let tracks = [];
+  try {
+    const url = "https://itunes.apple.com/search?media=music&entity=song&limit=25&term=" + encodeURIComponent(query);
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok)
+      return null;
+    const data = await res.json();
+    tracks = Array.isArray(data.results) ? data.results : [];
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+  const usable = tracks.filter((tr) => tr.trackId && tr.trackName && tr.previewUrl);
+  const existing = new Map((await db.select().from(soundCatalog)).map((r) => [r.key, r]));
+  const seeds = [];
+  let artworkBudget = 10;
+  for (const tr of usable) {
+    const key = `itunes-${tr.trackId}`;
+    const found = existing.get(key);
+    if (found) {
+      seeds.push({
+        key,
+        title: found.title,
+        artist: found.artist,
+        audioUrl: found.audioUrl,
+        thumbUrl: await mediaUrl(ctx, found.thumbKey),
+        durationSec: found.durationSec,
+        source: "online"
+      });
+      continue;
+    }
+    let thumbKey = null;
+    if (tr.artworkUrl100 && artworkBudget > 0) {
+      artworkBudget--;
+      try {
+        const actrl = new AbortController;
+        const atimer = setTimeout(() => actrl.abort(), 4000);
+        const ares = await fetch(tr.artworkUrl100, { signal: actrl.signal });
+        clearTimeout(atimer);
+        if (ares.ok) {
+          const bytes = new Uint8Array(await ares.arrayBuffer());
+          if (bytes.length > 0 && bytes.length < 300000) {
+            thumbKey = `sound-thumb/${tr.trackId}`;
+            await ctx.blobs.put(thumbKey, bytes, { contentType: "image/jpeg" });
+          }
+        }
+      } catch {
+        thumbKey = null;
+      }
+    }
+    const row = {
+      key,
+      title: (tr.trackName ?? "").slice(0, 200),
+      artist: (tr.artistName ?? "").slice(0, 200),
+      audioUrl: tr.previewUrl ?? "",
+      thumbKey,
+      durationSec: Math.round((tr.trackTimeMillis ?? 30000) / 1000)
+    };
+    await db.insert(soundCatalog).values(row).onConflictDoNothing({ target: soundCatalog.key });
+    seeds.push({
+      key,
+      title: row.title,
+      artist: row.artist,
+      audioUrl: row.audioUrl,
+      thumbUrl: await mediaUrl(ctx, thumbKey),
+      durationSec: row.durationSec,
+      source: "online"
+    });
+  }
+  return seeds;
+}
 var Actions = {
   listProfiles: defineAction({
     description: "Returns only the signed-in device's own profile (looked up by the userId saved on this device) so the app can restore its session. It never lists other people's accounts: the welcome screen must not expose the user directory.",
@@ -29449,6 +29670,12 @@ var Actions = {
         duetOfId = orig.id;
       }
       const fx = { ...EMPTY_FX, ...args.fx ?? {} };
+      fx.soundTitle = fx.soundTitle.slice(0, 200);
+      fx.soundArtist = fx.soundArtist.slice(0, 200);
+      const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(fx.soundUrl)?.[1]?.toLowerCase();
+      if (scheme && scheme !== "http" && scheme !== "https" || fx.soundUrl.length > 1000) {
+        fx.soundUrl = "";
+      }
       if (fx.taggedIds.length) {
         const users2 = await loadUsers(db);
         fx.taggedIds = [...new Set(fx.taggedIds)].filter((id) => users2.has(id) && id !== args.userId).slice(0, 20);
@@ -31092,7 +31319,12 @@ var Actions = {
     response: import_zod.z.object({
       posts: import_zod.z.array(postOut),
       tags: import_zod.z.array(import_zod.z.object({ tag: import_zod.z.string(), count: import_zod.z.number() })),
-      sounds: import_zod.z.array(import_zod.z.object({ key: import_zod.z.string(), count: import_zod.z.number() }))
+      sounds: import_zod.z.array(import_zod.z.object({
+        key: import_zod.z.string(),
+        count: import_zod.z.number(),
+        title: import_zod.z.string(),
+        artist: import_zod.z.string()
+      }))
     }),
     async handler(ctx, args) {
       const db = ctx.db();
@@ -31111,13 +31343,159 @@ var Actions = {
       }
       const tags = [...counts.entries()].map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count).slice(0, 12);
       const soundCounts = new Map;
+      const soundTitles = new Map;
       for (const p of main) {
-        const key = parseFx(p.fx).sound;
-        if (key)
-          soundCounts.set(key, (soundCounts.get(key) ?? 0) + 1);
+        const fx = parseFx(p.fx);
+        if (fx.sound) {
+          soundCounts.set(fx.sound, (soundCounts.get(fx.sound) ?? 0) + 1);
+          if (fx.soundTitle && !soundTitles.has(fx.sound)) {
+            soundTitles.set(fx.sound, {
+              title: fx.soundTitle,
+              artist: fx.soundArtist
+            });
+          }
+        }
       }
-      const sounds = [...soundCounts.entries()].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count).slice(0, 10);
+      const sounds = [...soundCounts.entries()].map(([key, count]) => ({
+        key,
+        count,
+        title: soundTitles.get(key)?.title ?? "",
+        artist: soundTitles.get(key)?.artist ?? ""
+      })).sort((a, b) => b.count - a.count).slice(0, 10);
       return { posts: trending, tags, sounds };
+    }
+  }),
+  getSounds: defineAction({
+    description: "The TikTok-style sound picker: tabs (trending ranked by real in-app post counts, for-you from your circle's posts, your favorites, your recent) plus search in any language over the app's own catalog AND the free keyless iTunes Search API (30-second previews). Online results are registered into the catalog with owned artwork.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      tab: import_zod.z.enum(["trending", "foryou", "favorites", "recent"]).default("trending"),
+      query: import_zod.z.string().trim().max(120).default("")
+    }),
+    response: import_zod.z.object({
+      sounds: import_zod.z.array(soundOut),
+      onlineAvailable: import_zod.z.boolean()
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const q = normText(args.query);
+      const [seeds, counts, favs] = await Promise.all([
+        collectSounds(ctx, db),
+        soundPostCounts(db),
+        favoriteKeys(db, args.userId)
+      ]);
+      const byKey = new Map(seeds.map((s) => [s.key, s]));
+      let onlineAvailable = true;
+      if (q) {
+        const local = seeds.filter((s) => normText(`${s.title} ${s.artist} ${s.aliases ?? ""}`).includes(q));
+        const online = await searchItunes(ctx, db, args.query);
+        if (online === null) {
+          onlineAvailable = false;
+        } else {
+          const seenTitles = new Set(local.map((s) => `${normText(s.title)}|${normText(s.artist)}`));
+          for (const s of online) {
+            if (byKey.has(s.key))
+              continue;
+            const sig = `${normText(s.title)}|${normText(s.artist)}`;
+            if (seenTitles.has(sig))
+              continue;
+            seenTitles.add(sig);
+            local.push(s);
+          }
+        }
+        const merged = withCounts(local, counts, favs).sort((a, b) => b.postCount - a.postCount);
+        return { sounds: merged.slice(0, 40), onlineAvailable };
+      }
+      if (args.tab === "favorites") {
+        const rows = await db.select().from(soundFavorites).where(import_drizzle_orm2.eq(soundFavorites.userId, args.userId)).orderBy(import_drizzle_orm2.desc(soundFavorites.id));
+        const out = [];
+        for (const r of rows) {
+          const seed = byKey.get(r.soundKey);
+          out.push({
+            key: r.soundKey,
+            title: seed?.title || r.title,
+            artist: seed?.artist || r.artist,
+            audioUrl: seed?.audioUrl || r.audioUrl,
+            thumbUrl: seed?.thumbUrl ?? await mediaUrl(ctx, r.thumbKey),
+            durationSec: seed?.durationSec ?? 0,
+            postCount: counts.get(r.soundKey) ?? 0,
+            favorite: true,
+            source: seed?.source ?? (BUILTIN_KEYS.has(r.soundKey) ? "builtin" : "online")
+          });
+        }
+        return { sounds: out, onlineAvailable };
+      }
+      if (args.tab === "recent") {
+        const mine = await db.select({ fx: posts.fx, audioKey: posts.audioKey, id: posts.id }).from(posts).where(import_drizzle_orm2.eq(posts.authorId, args.userId)).orderBy(import_drizzle_orm2.desc(posts.id)).limit(100);
+        const keys = [];
+        for (const p of mine) {
+          const key = parseFx(p.fx).sound || (p.audioKey ? `orig-${p.id}` : "");
+          if (key && !keys.includes(key))
+            keys.push(key);
+        }
+        const out = keys.map((k) => byKey.get(k)).filter((s) => !!s);
+        return {
+          sounds: withCounts(out, counts, favs).slice(0, 20),
+          onlineAvailable
+        };
+      }
+      const all = withCounts(seeds, counts, favs);
+      if (args.tab === "foryou") {
+        const circle = await circleIds(db, args.userId);
+        const circleCounts = new Map;
+        const rows = await db.select({ authorId: posts.authorId, fx: posts.fx }).from(posts).limit(2000);
+        for (const p of rows) {
+          if (!circle.has(p.authorId))
+            continue;
+          const key = parseFx(p.fx).sound;
+          if (key)
+            circleCounts.set(key, (circleCounts.get(key) ?? 0) + 1);
+        }
+        const boosted = [...all].sort((a, b) => {
+          const ca = (circleCounts.get(a.key) ?? 0) * 1000 + a.postCount;
+          const cb = (circleCounts.get(b.key) ?? 0) * 1000 + b.postCount;
+          return cb - ca;
+        });
+        return { sounds: boosted.slice(0, 30), onlineAvailable };
+      }
+      const trending = [...all].sort((a, b) => b.postCount - a.postCount);
+      return { sounds: trending.slice(0, 30), onlineAvailable };
+    }
+  }),
+  toggleSoundFavorite: defineAction({
+    description: "Saves or unsaves a sound in the viewer's Favorites tab of the sound picker. Stores a display snapshot with the key.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      soundKey: import_zod.z.string().trim().min(1).max(120),
+      title: import_zod.z.string().max(200).default(""),
+      artist: import_zod.z.string().max(200).default(""),
+      audioUrl: import_zod.z.string().max(1000).default("")
+    }),
+    response: import_zod.z.object({ favorite: import_zod.z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const [existing] = await db.select().from(soundFavorites).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(soundFavorites.userId, args.userId), import_drizzle_orm2.eq(soundFavorites.soundKey, args.soundKey)));
+      if (existing) {
+        await db.delete(soundFavorites).where(import_drizzle_orm2.eq(soundFavorites.id, existing.id));
+        ctx.invalidateQueries();
+        return { favorite: false };
+      }
+      let thumbKey = null;
+      if (args.soundKey.startsWith("itunes-")) {
+        const [cat] = await db.select().from(soundCatalog).where(import_drizzle_orm2.eq(soundCatalog.key, args.soundKey));
+        thumbKey = cat?.thumbKey ?? null;
+      }
+      await db.insert(soundFavorites).values({
+        userId: args.userId,
+        soundKey: args.soundKey,
+        title: args.title,
+        artist: args.artist,
+        audioUrl: args.audioUrl,
+        thumbKey
+      });
+      ctx.invalidateQueries();
+      return { favorite: true };
     }
   }),
   getWallet: defineAction({
@@ -32509,7 +32887,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v13/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v14/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
