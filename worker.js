@@ -29190,22 +29190,61 @@ function withCounts(seeds, counts, favs) {
   }));
 }
 var normText = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
-async function searchItunes(ctx, db, query) {
-  const ctrl = new AbortController;
-  const timer = setTimeout(() => ctrl.abort(), 7000);
-  let tracks = [];
-  try {
-    const url = "https://itunes.apple.com/search?media=music&entity=song&limit=25&term=" + encodeURIComponent(query);
-    const res = await fetch(url, { signal: ctrl.signal });
-    if (!res.ok)
-      return null;
-    const data = await res.json();
-    tracks = Array.isArray(data.results) ? data.results : [];
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+var ITUNES_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+  Accept: "application/json",
+  "Accept-Language": "en-US,en;q=0.9"
+};
+async function fetchItunesTracks(query) {
+  const startUrl = "https://itunes.apple.com/search?media=music&entity=song&limit=25&term=" + encodeURIComponent(query);
+  let lastError = "unknown error";
+  for (let attempt = 0;attempt < 2; attempt++) {
+    const ctrl = new AbortController;
+    const timer = setTimeout(() => ctrl.abort(), 1e4);
+    try {
+      let url = startUrl;
+      let data = null;
+      for (let hop = 0;hop < 4 && data === null; hop++) {
+        const res = await fetch(url, {
+          signal: ctrl.signal,
+          headers: ITUNES_HEADERS,
+          redirect: "manual"
+        });
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get("location") ?? "";
+          await res.text().catch(() => "");
+          if (loc.startsWith("https://")) {
+            url = loc;
+            continue;
+          }
+          lastError = `HTTP ${res.status} redirect to non-https location (${loc.slice(0, 60)})`;
+          break;
+        }
+        if (!res.ok) {
+          lastError = `HTTP ${res.status}`;
+          await res.text().catch(() => "");
+          break;
+        }
+        data = await res.json();
+      }
+      if (data !== null) {
+        return { tracks: Array.isArray(data.results) ? data.results : [] };
+      }
+    } catch (e) {
+      lastError = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return { error: lastError };
+}
+async function searchItunes(ctx, db, query) {
+  const fetched = await fetchItunesTracks(query);
+  if ("error" in fetched) {
+    console.error(`searchItunes failed for query ${JSON.stringify(query)}: ${fetched.error}`);
+    return { seeds: null, error: fetched.error };
+  }
+  const tracks = fetched.tracks;
   const usable = tracks.filter((tr) => tr.trackId && tr.trackName && tr.previewUrl);
   const existing = new Map((await db.select().from(soundCatalog)).map((r) => [r.key, r]));
   const seeds = [];
@@ -29231,7 +29270,10 @@ async function searchItunes(ctx, db, query) {
       try {
         const actrl = new AbortController;
         const atimer = setTimeout(() => actrl.abort(), 4000);
-        const ares = await fetch(tr.artworkUrl100, { signal: actrl.signal });
+        const ares = await fetch(tr.artworkUrl100, {
+          signal: actrl.signal,
+          headers: ITUNES_HEADERS
+        });
         clearTimeout(atimer);
         if (ares.ok) {
           const bytes = new Uint8Array(await ares.arrayBuffer());
@@ -29263,7 +29305,7 @@ async function searchItunes(ctx, db, query) {
       source: "online"
     });
   }
-  return seeds;
+  return { seeds, error: null };
 }
 var Actions = {
   listProfiles: defineAction({
@@ -31366,7 +31408,7 @@ var Actions = {
     }
   }),
   getSounds: defineAction({
-    description: "The TikTok-style sound picker: tabs (trending ranked by real in-app post counts, for-you from your circle's posts, your favorites, your recent) plus search in any language over the app's own catalog AND the free keyless iTunes Search API (30-second previews). Online results are registered into the catalog with owned artwork.",
+    description: "The TikTok-style sound picker: tabs (trending ranked by real in-app post counts, for-you from your circle's posts, your favorites, your recent) plus search in any language over the app's own catalog AND the free keyless iTunes Search API (30-second previews). Online results are registered into the catalog with owned artwork. When the online fetch fails, onlineAvailable is false and onlineError carries the exact failure detail (HTTP status or fetch error) for diagnosis.",
     request: import_zod.z.object({
       userId: import_zod.z.number().int().positive(),
       tab: import_zod.z.enum(["trending", "foryou", "favorites", "recent"]).default("trending"),
@@ -31374,7 +31416,8 @@ var Actions = {
     }),
     response: import_zod.z.object({
       sounds: import_zod.z.array(soundOut),
-      onlineAvailable: import_zod.z.boolean()
+      onlineAvailable: import_zod.z.boolean(),
+      onlineError: import_zod.z.string().nullable()
     }),
     async handler(ctx, args) {
       const db = ctx.db();
@@ -31386,14 +31429,16 @@ var Actions = {
       ]);
       const byKey = new Map(seeds.map((s) => [s.key, s]));
       let onlineAvailable = true;
+      let onlineError = null;
       if (q) {
         const local = seeds.filter((s) => normText(`${s.title} ${s.artist} ${s.aliases ?? ""}`).includes(q));
         const online = await searchItunes(ctx, db, args.query);
-        if (online === null) {
+        if (online.seeds === null) {
           onlineAvailable = false;
+          onlineError = (online.error ?? "unknown error").slice(0, 200);
         } else {
           const seenTitles = new Set(local.map((s) => `${normText(s.title)}|${normText(s.artist)}`));
-          for (const s of online) {
+          for (const s of online.seeds) {
             if (byKey.has(s.key))
               continue;
             const sig = `${normText(s.title)}|${normText(s.artist)}`;
@@ -31404,7 +31449,7 @@ var Actions = {
           }
         }
         const merged = withCounts(local, counts, favs).sort((a, b) => b.postCount - a.postCount);
-        return { sounds: merged.slice(0, 40), onlineAvailable };
+        return { sounds: merged.slice(0, 40), onlineAvailable, onlineError };
       }
       if (args.tab === "favorites") {
         const rows = await db.select().from(soundFavorites).where(import_drizzle_orm2.eq(soundFavorites.userId, args.userId)).orderBy(import_drizzle_orm2.desc(soundFavorites.id));
@@ -31423,7 +31468,7 @@ var Actions = {
             source: seed?.source ?? (BUILTIN_KEYS.has(r.soundKey) ? "builtin" : "online")
           });
         }
-        return { sounds: out, onlineAvailable };
+        return { sounds: out, onlineAvailable, onlineError };
       }
       if (args.tab === "recent") {
         const mine = await db.select({ fx: posts.fx, audioKey: posts.audioKey, id: posts.id }).from(posts).where(import_drizzle_orm2.eq(posts.authorId, args.userId)).orderBy(import_drizzle_orm2.desc(posts.id)).limit(100);
@@ -31436,7 +31481,8 @@ var Actions = {
         const out = keys.map((k) => byKey.get(k)).filter((s) => !!s);
         return {
           sounds: withCounts(out, counts, favs).slice(0, 20),
-          onlineAvailable
+          onlineAvailable,
+          onlineError
         };
       }
       const all = withCounts(seeds, counts, favs);
@@ -31456,10 +31502,10 @@ var Actions = {
           const cb = (circleCounts.get(b.key) ?? 0) * 1000 + b.postCount;
           return cb - ca;
         });
-        return { sounds: boosted.slice(0, 30), onlineAvailable };
+        return { sounds: boosted.slice(0, 30), onlineAvailable, onlineError };
       }
       const trending = [...all].sort((a, b) => b.postCount - a.postCount);
-      return { sounds: trending.slice(0, 30), onlineAvailable };
+      return { sounds: trending.slice(0, 30), onlineAvailable, onlineError };
     }
   }),
   toggleSoundFavorite: defineAction({
@@ -32887,7 +32933,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v14/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v15/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
