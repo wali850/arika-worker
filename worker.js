@@ -29198,7 +29198,10 @@ var ITUNES_HEADERS = {
 async function fetchItunesTracks(query) {
   const startUrl = "https://itunes.apple.com/search?media=music&entity=song&limit=25&term=" + encodeURIComponent(query);
   let lastError = "unknown error";
-  for (let attempt = 0;attempt < 2; attempt++) {
+  for (let attempt = 0;attempt < 3; attempt++) {
+    if (attempt > 0 && lastError.startsWith("HTTP 429")) {
+      await new Promise((r) => setTimeout(r, attempt * 1500));
+    }
     const ctrl = new AbortController;
     const timer = setTimeout(() => ctrl.abort(), 1e4);
     try {
@@ -29238,13 +29241,7 @@ async function fetchItunesTracks(query) {
   }
   return { error: lastError };
 }
-async function searchItunes(ctx, db, query) {
-  const fetched = await fetchItunesTracks(query);
-  if ("error" in fetched) {
-    console.error(`searchItunes failed for query ${JSON.stringify(query)}: ${fetched.error}`);
-    return { seeds: null, error: fetched.error };
-  }
-  const tracks = fetched.tracks;
+async function registerItunesTracks(ctx, db, tracks) {
   const usable = tracks.filter((tr) => tr.trackId && tr.trackName && tr.previewUrl);
   const existing = new Map((await db.select().from(soundCatalog)).map((r) => [r.key, r]));
   const seeds = [];
@@ -29305,7 +29302,24 @@ async function searchItunes(ctx, db, query) {
       source: "online"
     });
   }
+  return seeds;
+}
+async function searchItunes(ctx, db, query) {
+  const fetched = await fetchItunesTracks(query);
+  if ("error" in fetched) {
+    console.error(`searchItunes failed for query ${JSON.stringify(query)}: ${fetched.error}`);
+    return { seeds: null, error: fetched.error };
+  }
+  const seeds = await registerItunesTracks(ctx, db, fetched.tracks);
   return { seeds, error: null };
+}
+function isAppleHostedUrl(raw, hostSuffix) {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" && (u.hostname === hostSuffix || u.hostname.endsWith(`.${hostSuffix}`));
+  } catch {
+    return false;
+  }
 }
 var Actions = {
   listProfiles: defineAction({
@@ -31408,7 +31422,7 @@ var Actions = {
     }
   }),
   getSounds: defineAction({
-    description: "The TikTok-style sound picker: tabs (trending ranked by real in-app post counts, for-you from your circle's posts, your favorites, your recent) plus search in any language over the app's own catalog AND the free keyless iTunes Search API (30-second previews). Online results are registered into the catalog with owned artwork. When the online fetch fails, onlineAvailable is false and onlineError carries the exact failure detail (HTTP status or fetch error) for diagnosis.",
+    description: "The TikTok-style sound picker: tabs (trending ranked by real in-app post counts, for-you from your circle's posts, your favorites, your recent) plus search in any language over the app's own catalog AND the free keyless iTunes Search API (30-second previews). Online results are registered into the catalog with owned artwork. When the online fetch fails, onlineAvailable is false and onlineError carries the exact failure detail (HTTP status or fetch error) for diagnosis. Note: Apple's edge rate-limits this server-side fetch on the deployed Worker (HTTP 429), so the picker primarily searches iTunes from the user's own browser and registers finds via registerOnlineSounds; this action's catalog results and its server fetch are the fallback.",
     request: import_zod.z.object({
       userId: import_zod.z.number().int().positive(),
       tab: import_zod.z.enum(["trending", "foryou", "favorites", "recent"]).default("trending"),
@@ -31506,6 +31520,42 @@ var Actions = {
       }
       const trending = [...all].sort((a, b) => b.postCount - a.postCount);
       return { sounds: trending.slice(0, 30), onlineAvailable, onlineError };
+    }
+  }),
+  registerOnlineSounds: defineAction({
+    description: "Registers iTunes tracks the user's own browser found via the iTunes Search API into the shared sound catalog (artwork copied into owned storage), so browser-searched sounds stay searchable in-app and collect post counts. Needed because Apple's edge rate-limits the server-side search fetch (HTTP 429 from the Worker's shared egress IPs) while the same search from the phone's browser succeeds. Only Apple-hosted preview/artwork URLs are accepted.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      tracks: import_zod.z.array(import_zod.z.object({
+        trackId: import_zod.z.number().int().positive(),
+        title: import_zod.z.string().trim().min(1).max(200),
+        artist: import_zod.z.string().max(200).default(""),
+        previewUrl: import_zod.z.string().max(1000),
+        artworkUrl: import_zod.z.string().max(1000).default(""),
+        durationSec: import_zod.z.number().int().min(0).max(3600).default(30)
+      })).min(1).max(25)
+    }),
+    response: import_zod.z.object({ registered: import_zod.z.number() }),
+    handler: async (ctx, args) => {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const tracks = [];
+      for (const t of args.tracks) {
+        if (!isAppleHostedUrl(t.previewUrl, "itunes.apple.com"))
+          continue;
+        tracks.push({
+          trackId: t.trackId,
+          trackName: t.title,
+          artistName: t.artist,
+          previewUrl: t.previewUrl,
+          artworkUrl100: t.artworkUrl && isAppleHostedUrl(t.artworkUrl, "mzstatic.com") ? t.artworkUrl : undefined,
+          trackTimeMillis: t.durationSec * 1000
+        });
+      }
+      if (tracks.length === 0)
+        return { registered: 0 };
+      const seeds = await registerItunesTracks(ctx, db, tracks);
+      return { registered: seeds.length };
     }
   }),
   toggleSoundFavorite: defineAction({
@@ -32933,7 +32983,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v15/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v16/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
