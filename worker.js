@@ -28796,7 +28796,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 21;
+var CLIENT_VERSION = 22;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -34645,7 +34645,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v21/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v22/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
