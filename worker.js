@@ -27932,6 +27932,7 @@ var users = import_sqlite_core.sqliteTable("users", {
   username: import_sqlite_core.text("username").notNull(),
   email: import_sqlite_core.text("email").notNull().default(""),
   passwordHash: import_sqlite_core.text("password_hash"),
+  googleSub: import_sqlite_core.text("google_sub"),
   phone: import_sqlite_core.text("phone"),
   bio: import_sqlite_core.text("bio").notNull().default(""),
   avatarKey: import_sqlite_core.text("avatar_key"),
@@ -28311,6 +28312,190 @@ var deviceTokens = import_sqlite_core.sqliteTable("device_tokens", {
   updatedAt: ts("updated_at")
 });
 
+// workspace/ts-spaces/facebook-whatsapp-app/server/src/googleAuth.ts
+var GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
+var GOOGLE_ISSUERS = new Set([
+  "accounts.google.com",
+  "https://accounts.google.com"
+]);
+var jwksCache = null;
+function isValidGoogleClientId(value) {
+  return /^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$/.test(value);
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function base64UrlToBytes(value) {
+  if (!/^[A-Za-z0-9_-]+$/.test(value))
+    throw new Error("invalid_google_token");
+  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+  let binary;
+  try {
+    binary = atob(padded);
+  } catch {
+    throw new Error("invalid_google_token");
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0;i < binary.length; i++)
+    bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+function decodeJsonPart(value) {
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(base64UrlToBytes(value)));
+    if (!isRecord(parsed))
+      throw new Error("invalid_google_token");
+    return parsed;
+  } catch (err) {
+    if (err instanceof Error && err.message === "invalid_google_token") {
+      throw err;
+    }
+    throw new Error("invalid_google_token");
+  }
+}
+async function fetchGoogleJwks(fetchFn, forceRefresh) {
+  const now = Date.now();
+  if (!forceRefresh && jwksCache && jwksCache.expiresAt > now) {
+    return jwksCache.keys;
+  }
+  let response;
+  try {
+    response = await fetchFn(GOOGLE_JWKS_URL, {
+      headers: { accept: "application/json" }
+    });
+  } catch {
+    throw new Error("google_verification_unavailable");
+  }
+  if (!response.ok)
+    throw new Error("google_verification_unavailable");
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error("google_verification_unavailable");
+  }
+  if (!isRecord(body) || !Array.isArray(body.keys)) {
+    throw new Error("google_verification_unavailable");
+  }
+  const keys = body.keys.filter(isRecord);
+  if (keys.length === 0)
+    throw new Error("google_verification_unavailable");
+  const cacheControl = response.headers.get("cache-control") ?? "";
+  const maxAgeMatch = /max-age=(\d+)/.exec(cacheControl);
+  const maxAgeSec = maxAgeMatch ? Math.min(86400, Math.max(60, Number(maxAgeMatch[1]))) : 3600;
+  jwksCache = { keys, expiresAt: now + maxAgeSec * 1000 };
+  return keys;
+}
+function findSigningKey(keys, kid) {
+  return keys.find((key) => key.kid === kid && key.kty === "RSA" && (key.use === undefined || key.use === "sig") && (key.alg === undefined || key.alg === "RS256") && typeof key.n === "string" && key.n !== "" && typeof key.e === "string" && key.e !== "") ?? null;
+}
+async function verifyGoogleIdToken(credential, clientId, options = {}) {
+  const fetchFn = options.fetchFn ?? fetch;
+  const nowSec = Math.floor((options.now ?? Date.now()) / 1000);
+  const parts = credential.split(".");
+  if (parts.length !== 3)
+    throw new Error("invalid_google_token");
+  const [headerPart = "", payloadPart = "", signaturePart = ""] = parts;
+  const header = decodeJsonPart(headerPart);
+  if (header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) {
+    throw new Error("invalid_google_token");
+  }
+  let keys = await fetchGoogleJwks(fetchFn, false);
+  let jwk = findSigningKey(keys, header.kid);
+  if (!jwk) {
+    keys = await fetchGoogleJwks(fetchFn, true);
+    jwk = findSigningKey(keys, header.kid);
+  }
+  if (!jwk)
+    throw new Error("invalid_google_token");
+  let verified = false;
+  try {
+    const key = await crypto.subtle.importKey("jwk", {
+      kty: "RSA",
+      n: jwk.n,
+      e: jwk.e,
+      alg: "RS256",
+      ext: true
+    }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+    verified = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, base64UrlToBytes(signaturePart), new TextEncoder().encode(`${headerPart}.${payloadPart}`));
+  } catch (err) {
+    if (err instanceof Error && err.message === "invalid_google_token") {
+      throw err;
+    }
+    throw new Error("invalid_google_token");
+  }
+  if (!verified)
+    throw new Error("invalid_google_token");
+  const claims = decodeJsonPart(payloadPart);
+  if (typeof claims.iss !== "string" || !GOOGLE_ISSUERS.has(claims.iss)) {
+    throw new Error("invalid_google_token");
+  }
+  const audienceOk = claims.aud === clientId || Array.isArray(claims.aud) && claims.aud.includes(clientId);
+  if (!audienceOk)
+    throw new Error("invalid_google_token");
+  if (typeof claims.exp !== "number" || claims.exp <= nowSec) {
+    throw new Error("invalid_google_token");
+  }
+  if (typeof claims.iat === "number" && claims.iat > nowSec + 300) {
+    throw new Error("invalid_google_token");
+  }
+  if (typeof claims.nbf === "number" && claims.nbf > nowSec + 300) {
+    throw new Error("invalid_google_token");
+  }
+  if (typeof claims.sub !== "string" || claims.sub.trim() === "") {
+    throw new Error("invalid_google_token");
+  }
+  if (claims.email_verified !== true && claims.email_verified !== "true") {
+    throw new Error("google_email_unverified");
+  }
+  const email = typeof claims.email === "string" ? claims.email.trim().toLowerCase() : "";
+  if (!/.+@.+\..+/.test(email) || email.length > 120) {
+    throw new Error("invalid_google_token");
+  }
+  return {
+    sub: claims.sub.trim(),
+    email,
+    name: typeof claims.name === "string" ? claims.name.trim().slice(0, 60) : "",
+    picture: typeof claims.picture === "string" ? claims.picture.trim().slice(0, 2048) : ""
+  };
+}
+function isGoogleAvatarUrl(raw) {
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" && !url.username && !url.password && (url.hostname === "googleusercontent.com" || url.hostname.endsWith(".googleusercontent.com"));
+  } catch {
+    return false;
+  }
+}
+function sanitizeUsername(raw) {
+  return raw.toLowerCase().replace(/\s+/g, ".").replace(/[^a-z0-9_.]/g, "").replace(/^[._]+|[._]+$/g, "").slice(0, 24).replace(/[._]+$/g, "");
+}
+function resolveGoogleAccount(rows, claims) {
+  const bySub = rows.find((row) => row.googleSub === claims.sub);
+  const byEmail = rows.find((row) => row.email != null && row.email.trim() !== "" && row.email.trim().toLowerCase() === claims.email);
+  if (bySub && byEmail && bySub !== byEmail)
+    return { kind: "conflict" };
+  const existing = bySub ?? byEmail;
+  if (existing)
+    return { kind: "existing", user: existing };
+  const localPart = claims.email.split("@")[0] ?? "";
+  let base = sanitizeUsername(localPart);
+  if (base.length < 2)
+    base = sanitizeUsername(claims.name);
+  if (base.length < 2)
+    base = "user";
+  const taken = new Set(rows.map((row) => row.username.toLowerCase()));
+  let username = base;
+  let n = 1;
+  while (taken.has(username)) {
+    n += 1;
+    const suffix = String(n);
+    username = `${base.slice(0, 30 - suffix.length)}${suffix}`;
+  }
+  return { kind: "create", username };
+}
+
 // workspace/ts-spaces/facebook-whatsapp-app/server/src/actions.ts
 var PALETTE = [
   "#1877F2",
@@ -28476,7 +28661,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 18;
+var CLIENT_VERSION = 19;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -28752,6 +28937,45 @@ function hasUsablePassword(row) {
     return false;
   const [salt = "", hash = ""] = h.split(":");
   return salt !== "" && hash !== "";
+}
+var GOOGLE_CLIENT_ID_SETTING = "google_client_id";
+async function getGoogleClientId(db) {
+  const value = (await getSetting(db, GOOGLE_CLIENT_ID_SETTING))?.trim() ?? "";
+  return isValidGoogleClientId(value) ? value : null;
+}
+async function storeGoogleAvatar(ctx, picture) {
+  if (!picture || !isGoogleAvatarUrl(picture))
+    return null;
+  try {
+    const controller = new AbortController;
+    const timer = setTimeout(() => controller.abort(), 5000);
+    let response;
+    try {
+      response = await fetch(picture, {
+        redirect: "manual",
+        signal: controller.signal,
+        headers: { accept: "image/*" }
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!response.ok)
+      return null;
+    const contentType = (response.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
+    if (!contentType || !contentType.startsWith("image/"))
+      return null;
+    const declaredLength = Number(response.headers.get("content-length") ?? 0);
+    if (declaredLength > 2000000)
+      return null;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length === 0 || bytes.length > 2000000)
+      return null;
+    const key = `media/google-avatar-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    await ctx.blobs.put(key, bytes, { contentType });
+    return key;
+  } catch {
+    return null;
+  }
 }
 function parseFcmServiceAccount(raw) {
   if (!raw)
@@ -29523,39 +29747,67 @@ var Actions = {
   findByEmail: defineAction({
     description: "LEGACY bridge for old app versions that signed in by email alone, before passwords existed: returns the account for an email ONLY when that account has never set a password. Accounts with a password are never returned here (needsPassword: true) — they must use signIn — so restoring this does not reopen password accounts to email-only entry.",
     request: import_zod.z.object({ email: import_zod.z.string().trim().max(120) }),
-    response: import_zod.z.object({ user: userOut.nullable(), needsPassword: import_zod.z.boolean() }),
+    response: import_zod.z.object({
+      user: userOut.nullable(),
+      needsPassword: import_zod.z.boolean(),
+      googleOnly: import_zod.z.boolean()
+    }),
     async handler(ctx, args) {
       const db = ctx.db();
       await ensureAdminRole(db);
       const email = normalizeEmail(args.email);
-      if (email === "")
-        return { user: null, needsPassword: false };
+      if (email === "") {
+        return { user: null, needsPassword: false, googleOnly: false };
+      }
       const rows = await db.select().from(users);
       const found = rows.find((u) => emailMatches(u.email, email));
-      if (!found)
-        return { user: null, needsPassword: false };
-      if (hasUsablePassword(found))
-        return { user: null, needsPassword: true };
-      return { user: await toUserOut(ctx, found), needsPassword: false };
+      if (!found) {
+        return { user: null, needsPassword: false, googleOnly: false };
+      }
+      if (found.googleSub && !hasUsablePassword(found)) {
+        return { user: null, needsPassword: true, googleOnly: true };
+      }
+      if (hasUsablePassword(found)) {
+        return { user: null, needsPassword: true, googleOnly: false };
+      }
+      return {
+        user: await toUserOut(ctx, found),
+        needsPassword: false,
+        googleOnly: false
+      };
     }
   }),
   getClientInfo: defineAction({
-    description: "Returns the current client version the server expects. A running app whose bundled version is older reloads itself once, so phones never stay stuck on a stale cached copy of the app.",
+    description: "Returns the current client version the server expects (a running app whose bundled version is older reloads itself once) plus the public Google sign-in Client ID when the owner has configured one, so the welcome screen can show the Google button only when it will work.",
     request: import_zod.z.object({}),
-    response: import_zod.z.object({ clientVersion: import_zod.z.number() }),
-    async handler() {
-      return { clientVersion: CLIENT_VERSION };
+    response: import_zod.z.object({
+      clientVersion: import_zod.z.number(),
+      googleClientId: import_zod.z.string().nullable()
+    }),
+    async handler(ctx) {
+      const db = ctx.db();
+      return {
+        clientVersion: CLIENT_VERSION,
+        googleClientId: await getGoogleClientId(db)
+      };
     }
   }),
   signIn: defineAction({
-    description: "Signs in with email + password. Stage flow: no_account ONLY when no account uses the email; enter_password when the account has a real password but none was supplied yet; set_password when the account has no usable password yet — password_hash NULL, empty, or malformed (anything that is not the salt:hash shape) all count as no password, so legacy accounts from older server versions always reach this stage instead of being reported missing or locked out (the password supplied on the follow-up call becomes its password and signs in); signed_in with the user on success. Throws wrong_password on a password mismatch and password_too_short when a first password is under 4 characters.",
+    description: "Signs in with email + password. Stage flow: no_account ONLY when no account uses the email; enter_password when the account has a real password but none was supplied yet; set_password when a legacy account has no usable password yet — password_hash NULL, empty, or malformed all count as no password (the password supplied on the follow-up call becomes its password and signs in); google_only when the account is Google-linked and has no password yet, so nobody can claim it by typing a password for its email — sign in with Google first, then set a password in the profile; signed_in with the user on success. Throws wrong_password on a password mismatch and password_too_short when a first password is under 4 characters.",
     request: import_zod.z.object({
       email: emailIn,
       password: import_zod.z.string().max(100).default("")
     }),
     response: import_zod.z.object({
-      stage: import_zod.z.enum(["signed_in", "no_account", "enter_password", "set_password"]),
-      user: userOut.nullable()
+      stage: import_zod.z.enum([
+        "signed_in",
+        "no_account",
+        "enter_password",
+        "set_password",
+        "google_only"
+      ]),
+      user: userOut.nullable(),
+      googleLinked: import_zod.z.boolean()
     }),
     async handler(ctx, args) {
       const db = ctx.db();
@@ -29564,26 +29816,155 @@ var Actions = {
       const email = normalizeEmail(args.email);
       const rows = await db.select().from(users);
       const found = rows.find((u) => emailMatches(u.email, email));
-      if (!found)
-        return { stage: "no_account", user: null };
+      if (!found) {
+        return { stage: "no_account", user: null, googleLinked: false };
+      }
+      const googleLinked = found.googleSub != null;
       if (!hasUsablePassword(found)) {
-        if (!args.password)
-          return { stage: "set_password", user: null };
+        if (googleLinked) {
+          return { stage: "google_only", user: null, googleLinked: true };
+        }
+        if (!args.password) {
+          return { stage: "set_password", user: null, googleLinked: false };
+        }
         if (args.password.length < 4)
           throw new Error("password_too_short");
         const salt = newSalt();
         const passwordHash = `${salt}:${await hashAdminPassword(args.password, salt)}`;
         const [row] = await db.update(users).set({ passwordHash }).where(import_drizzle_orm2.eq(users.id, found.id)).returning();
         ctx.invalidateQueries();
-        return { stage: "signed_in", user: await toUserOut(ctx, row ?? found) };
+        return {
+          stage: "signed_in",
+          user: await toUserOut(ctx, row ?? found),
+          googleLinked: false
+        };
       }
-      if (!args.password)
-        return { stage: "enter_password", user: null };
+      if (!args.password) {
+        return { stage: "enter_password", user: null, googleLinked };
+      }
       const [salt = "", hash = ""] = (found.passwordHash ?? "").split(":");
       if (await hashAdminPassword(args.password, salt) !== hash) {
         throw new Error("wrong_password");
       }
-      return { stage: "signed_in", user: await toUserOut(ctx, found) };
+      return {
+        stage: "signed_in",
+        user: await toUserOut(ctx, found),
+        googleLinked
+      };
+    }
+  }),
+  signInWithGoogle: defineAction({
+    description: "Signs in (or creates the account) with a Google ID token from Google Identity Services: the token's RS256 signature is verified against Google's JWKS and its issuer, audience, expiry and verified email are checked before anything is trusted. An existing account with the same verified email (including the admin) is signed into and linked — never duplicated; a new email creates an account with the Google name and picture and no password. Throws google_not_configured, invalid_google_token, google_email_unverified, google_account_conflict or account_banned.",
+    request: import_zod.z.object({
+      credential: import_zod.z.string().trim().min(1).max(8192)
+    }),
+    response: import_zod.z.object({ user: userOut, created: import_zod.z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await ensureAdminRole(db);
+      await enforcePaidFeatureIntegrity(db);
+      const clientId = await getGoogleClientId(db);
+      if (!clientId)
+        throw new Error("google_not_configured");
+      const claims = await verifyGoogleIdToken(args.credential, clientId);
+      const rows = await db.select().from(users);
+      const resolution = resolveGoogleAccount(rows, claims);
+      if (resolution.kind === "conflict") {
+        throw new Error("google_account_conflict");
+      }
+      const isOwner = claims.email === ADMIN_EMAIL;
+      if (resolution.kind === "existing") {
+        const found = resolution.user;
+        if (found.banned)
+          throw new Error("account_banned");
+        const avatarKey = found.avatarKey ?? await storeGoogleAvatar(ctx, claims.picture);
+        const [row] = await db.update(users).set({
+          googleSub: claims.sub,
+          email: claims.email,
+          avatarKey,
+          role: isOwner ? "admin" : found.role,
+          verified: isOwner ? true : found.verified,
+          lastSeenAt: new Date
+        }).where(import_drizzle_orm2.eq(users.id, found.id)).returning();
+        ctx.invalidateQueries();
+        return { user: await toUserOut(ctx, row ?? found), created: false };
+      }
+      const localPart = claims.email.split("@")[0] ?? "";
+      const name = claims.name || localPart || "Google user";
+      const avatarKey = await storeGoogleAvatar(ctx, claims.picture);
+      try {
+        const [row] = await db.insert(users).values({
+          name: name.slice(0, 60),
+          username: resolution.username,
+          email: claims.email,
+          passwordHash: null,
+          googleSub: claims.sub,
+          phone: null,
+          bio: "",
+          avatarKey,
+          color: PALETTE[rows.length % PALETTE.length] ?? "#1877F2",
+          role: isOwner ? "admin" : "user",
+          verified: isOwner
+        }).returning();
+        if (!row)
+          throw new Error("signInWithGoogle failed");
+        ctx.invalidateQueries();
+        return { user: await toUserOut(ctx, row), created: true };
+      } catch (err) {
+        const freshRows = await db.select().from(users);
+        const retry = resolveGoogleAccount(freshRows, claims);
+        if (retry.kind === "existing" && !retry.user.banned) {
+          ctx.invalidateQueries();
+          return { user: await toUserOut(ctx, retry.user), created: false };
+        }
+        throw err;
+      }
+    }
+  }),
+  getAccountSecurity: defineAction({
+    description: "Reports the signed-in account's own sign-in state — whether it is linked to Google and whether it has a password — so the profile can offer setting or changing a password.",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
+    response: import_zod.z.object({
+      googleLinked: import_zod.z.boolean(),
+      hasPassword: import_zod.z.boolean()
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [me] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, args.userId));
+      if (!me)
+        throw new Error("profile not found");
+      return {
+        googleLinked: me.googleSub != null,
+        hasPassword: hasUsablePassword(me)
+      };
+    }
+  }),
+  setAccountPassword: defineAction({
+    description: "Sets or changes the signed-in account's password: an account that already has one must supply the current password, while a Google-linked (or legacy) account without one sets its first password here so it can also sign in with email. Only a salted hash is stored.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      currentPassword: import_zod.z.string().max(100).default(""),
+      newPassword: import_zod.z.string().max(100)
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [me] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, args.userId));
+      if (!me)
+        throw new Error("profile not found");
+      if (args.newPassword.length < 4)
+        throw new Error("password_too_short");
+      if (hasUsablePassword(me)) {
+        const [salt = "", hash = ""] = (me.passwordHash ?? "").split(":");
+        if (await hashAdminPassword(args.currentPassword, salt) !== hash) {
+          throw new Error("wrong_password");
+        }
+      }
+      const salt = newSalt();
+      const passwordHash = `${salt}:${await hashAdminPassword(args.newPassword, salt)}`;
+      await db.update(users).set({ passwordHash }).where(import_drizzle_orm2.eq(users.id, me.id));
+      ctx.invalidateQueries();
+      return { ok: true };
     }
   }),
   updateProfile: defineAction({
@@ -30507,6 +30888,7 @@ var Actions = {
         kind: import_zod.z.enum(["text", "image", "audio"]),
         text: import_zod.z.string(),
         mediaUrl: import_zod.z.string().nullable(),
+        mediaContentType: import_zod.z.string().nullable(),
         createdAt: import_zod.z.string()
       }))
     }),
@@ -30525,6 +30907,14 @@ var Actions = {
       const messages2 = [];
       for (const m of rows) {
         const sender = users2.get(m.senderId);
+        let mediaContentType = null;
+        if (m.mediaKey) {
+          try {
+            mediaContentType = (await ctx.blobs.head(m.mediaKey))?.contentType ?? null;
+          } catch {
+            mediaContentType = null;
+          }
+        }
         messages2.push({
           id: m.id,
           senderId: m.senderId,
@@ -30533,6 +30923,7 @@ var Actions = {
           kind: m.kind,
           text: m.text,
           mediaUrl: await mediaUrl(ctx, m.mediaKey),
+          mediaContentType,
           createdAt: m.createdAt.toISOString()
         });
       }
@@ -30564,6 +30955,12 @@ var Actions = {
         throw new Error("empty message");
       if (args.kind !== "text" && !args.media)
         throw new Error("missing media");
+      if (args.kind === "image" && !args.media?.mimeType.startsWith("image/")) {
+        throw new Error("image_required");
+      }
+      if (args.kind === "audio" && !args.media?.mimeType.startsWith("audio/")) {
+        throw new Error("audio_required");
+      }
       const mediaKey = await storeMedia(ctx, args.media);
       const [row] = await db.insert(messages).values({
         conversationId: args.conversationId,
@@ -31391,6 +31788,39 @@ var Actions = {
       fcmConfigCache = null;
       fcmTokenCache = null;
       return { ok: true };
+    }
+  }),
+  adminGetGoogleSignInSettings: defineAction({
+    description: "Admin: returns the configured public Google sign-in Client ID (or null when Google sign-in is off) so the settings field can show its current value.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      password: import_zod.z.string().min(1).max(100)
+    }),
+    response: import_zod.z.object({ clientId: import_zod.z.string().nullable() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await requireAdmin(db, args.userId, args.password);
+      return { clientId: await getGoogleClientId(db) };
+    }
+  }),
+  adminSetGoogleSignInSettings: defineAction({
+    description: "Admin: saves the public Google OAuth Client ID that enables Sign in with Google (an empty value turns it off and hides the button). Only the public Client ID is stored — the ID-token flow needs no client secret and none is ever asked for.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      password: import_zod.z.string().min(1).max(100),
+      clientId: import_zod.z.string().trim().max(255)
+    }),
+    response: import_zod.z.object({ clientId: import_zod.z.string().nullable() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await requireAdmin(db, args.userId, args.password);
+      const clientId = args.clientId.trim();
+      if (clientId !== "" && !isValidGoogleClientId(clientId)) {
+        throw new Error("invalid_google_client_id");
+      }
+      await setSetting(db, GOOGLE_CLIENT_ID_SETTING, clientId);
+      ctx.invalidateQueries();
+      return { clientId: clientId === "" ? null : clientId };
     }
   }),
   sendSupportMessage: defineAction({
@@ -33159,7 +33589,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v18/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v19/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
