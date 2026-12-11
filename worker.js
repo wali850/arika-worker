@@ -27812,7 +27812,10 @@ function createWorker(actionsExport, slug, published = {}) {
         return response;
       }
       if (request.method === "GET" || request.method === "HEAD") {
-        const assetResponse = await env.ASSETS.fetch(request);
+        let assetResponse = await env.ASSETS.fetch(request);
+        if (assetResponse.status === 404 && url.pathname === "/privacy") {
+          assetResponse = await env.ASSETS.fetch(new Request(new URL("/", url), request));
+        }
         if (assetResponse.status !== 404) {
           if (actions.size === 0)
             return assetResponse;
@@ -28012,7 +28015,7 @@ var notifications = import_sqlite_core.sqliteTable("notifications", {
   userId: import_sqlite_core.integer("user_id").notNull(),
   actorId: import_sqlite_core.integer("actor_id").notNull(),
   kind: import_sqlite_core.text("kind", {
-    enum: ["like", "comment", "reply", "follow", "friend", "mention", "live", "gift"]
+    enum: ["like", "comment", "reply", "follow", "friend", "mention", "live", "gift", "topup", "course"]
   }).notNull(),
   postId: import_sqlite_core.integer("post_id"),
   liveId: import_sqlite_core.integer("live_id"),
@@ -28310,6 +28313,80 @@ var deviceTokens = import_sqlite_core.sqliteTable("device_tokens", {
   platform: import_sqlite_core.text("platform").notNull().default("android"),
   createdAt: ts("created_at"),
   updatedAt: ts("updated_at")
+});
+var articles = import_sqlite_core.sqliteTable("articles", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  authorId: import_sqlite_core.integer("author_id").notNull(),
+  title: import_sqlite_core.text("title").notNull(),
+  body: import_sqlite_core.text("body").notNull(),
+  coverKey: import_sqlite_core.text("cover_key"),
+  createdAt: ts("created_at")
+});
+var articleLikes = import_sqlite_core.sqliteTable("article_likes", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  articleId: import_sqlite_core.integer("article_id").notNull(),
+  userId: import_sqlite_core.integer("user_id").notNull(),
+  createdAt: ts("created_at")
+});
+var articleComments = import_sqlite_core.sqliteTable("article_comments", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  articleId: import_sqlite_core.integer("article_id").notNull(),
+  authorId: import_sqlite_core.integer("author_id").notNull(),
+  text: import_sqlite_core.text("text").notNull(),
+  createdAt: ts("created_at")
+});
+var courses = import_sqlite_core.sqliteTable("courses", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  creatorId: import_sqlite_core.integer("creator_id").notNull(),
+  title: import_sqlite_core.text("title").notNull(),
+  description: import_sqlite_core.text("description").notNull().default(""),
+  coverKey: import_sqlite_core.text("cover_key"),
+  priceAfn: import_sqlite_core.integer("price_afn").notNull().default(0),
+  createdAt: ts("created_at")
+});
+var courseLessons = import_sqlite_core.sqliteTable("course_lessons", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  courseId: import_sqlite_core.integer("course_id").notNull(),
+  title: import_sqlite_core.text("title").notNull(),
+  body: import_sqlite_core.text("body").notNull().default(""),
+  videoKey: import_sqlite_core.text("video_key"),
+  sort: import_sqlite_core.integer("sort").notNull().default(0),
+  createdAt: ts("created_at")
+});
+var courseEnrollments = import_sqlite_core.sqliteTable("course_enrollments", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  courseId: import_sqlite_core.integer("course_id").notNull(),
+  userId: import_sqlite_core.integer("user_id").notNull(),
+  status: import_sqlite_core.text("status", { enum: ["pending", "active", "rejected"] }).notNull().default("pending"),
+  note: import_sqlite_core.text("note").notNull().default(""),
+  priceAfn: import_sqlite_core.integer("price_afn").notNull().default(0),
+  createdAt: ts("created_at"),
+  decidedAt: import_sqlite_core.integer("decided_at", { mode: "timestamp_ms" })
+});
+var topupOrders = import_sqlite_core.sqliteTable("topup_orders", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  userId: import_sqlite_core.integer("user_id").notNull(),
+  operator: import_sqlite_core.text("operator").notNull(),
+  phone: import_sqlite_core.text("phone").notNull(),
+  amountAfn: import_sqlite_core.integer("amount_afn").notNull(),
+  feeAfn: import_sqlite_core.integer("fee_afn").notNull().default(0),
+  totalAfn: import_sqlite_core.integer("total_afn").notNull(),
+  status: import_sqlite_core.text("status", { enum: ["pending", "sent", "rejected"] }).notNull().default("pending"),
+  note: import_sqlite_core.text("note").notNull().default(""),
+  createdAt: ts("created_at"),
+  decidedAt: import_sqlite_core.integer("decided_at", { mode: "timestamp_ms" })
+});
+var listings = import_sqlite_core.sqliteTable("listings", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  sellerId: import_sqlite_core.integer("seller_id").notNull(),
+  kind: import_sqlite_core.text("kind", { enum: ["car", "house"] }).notNull(),
+  title: import_sqlite_core.text("title").notNull(),
+  description: import_sqlite_core.text("description").notNull().default(""),
+  priceAfn: import_sqlite_core.integer("price_afn").notNull().default(0),
+  city: import_sqlite_core.text("city").notNull().default(""),
+  phone: import_sqlite_core.text("phone").notNull().default(""),
+  photoKeys: import_sqlite_core.text("photo_keys").notNull().default("[]"),
+  createdAt: ts("created_at")
 });
 
 // workspace/ts-spaces/facebook-whatsapp-app/server/src/googleAuth.ts
@@ -28661,7 +28738,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 19;
+var CLIENT_VERSION = 20;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -29660,6 +29737,186 @@ function archiveSoundUrls(identifier, file) {
     artworkUrl: `https://archive.org/services/img/${identifier}`
   };
 }
+var authorOut = import_zod.z.object({
+  id: import_zod.z.number(),
+  name: import_zod.z.string(),
+  username: import_zod.z.string(),
+  color: import_zod.z.string(),
+  avatarUrl: import_zod.z.string().nullable(),
+  verified: import_zod.z.boolean()
+});
+async function authorOutFor(ctx, users2, userId) {
+  const u = users2.get(userId);
+  return {
+    id: userId,
+    name: u?.name ?? "?",
+    username: u?.username ?? "",
+    color: u?.color ?? "#1877F2",
+    avatarUrl: u ? await mediaUrl(ctx, u.avatarKey) : null,
+    verified: u?.verified ?? false
+  };
+}
+var articleOut = import_zod.z.object({
+  id: import_zod.z.number(),
+  title: import_zod.z.string(),
+  excerpt: import_zod.z.string(),
+  body: import_zod.z.string(),
+  coverUrl: import_zod.z.string().nullable(),
+  author: authorOut,
+  likeCount: import_zod.z.number(),
+  likedByMe: import_zod.z.boolean(),
+  commentCount: import_zod.z.number(),
+  mine: import_zod.z.boolean(),
+  createdAt: import_zod.z.string()
+});
+async function buildArticles(ctx, db, viewerId, rows, withBody) {
+  const users2 = await loadUsers(db);
+  const ids = rows.map((r) => r.id);
+  const likeRows = ids.length ? await db.select().from(articleLikes).where(import_drizzle_orm2.inArray(articleLikes.articleId, ids)) : [];
+  const commentRows = ids.length ? await db.select().from(articleComments).where(import_drizzle_orm2.inArray(articleComments.articleId, ids)) : [];
+  const out = [];
+  for (const r of rows) {
+    const likes2 = likeRows.filter((l) => l.articleId === r.id);
+    out.push({
+      id: r.id,
+      title: r.title,
+      excerpt: r.body.replace(/\s+/g, " ").slice(0, 180),
+      body: withBody ? r.body : "",
+      coverUrl: await mediaUrl(ctx, r.coverKey),
+      author: await authorOutFor(ctx, users2, r.authorId),
+      likeCount: likes2.length,
+      likedByMe: likes2.some((l) => l.userId === viewerId),
+      commentCount: commentRows.filter((c) => c.articleId === r.id).length,
+      mine: r.authorId === viewerId,
+      createdAt: r.createdAt.toISOString()
+    });
+  }
+  return out;
+}
+var courseOut = import_zod.z.object({
+  id: import_zod.z.number(),
+  title: import_zod.z.string(),
+  description: import_zod.z.string(),
+  coverUrl: import_zod.z.string().nullable(),
+  priceAfn: import_zod.z.number(),
+  creator: authorOut,
+  lessonCount: import_zod.z.number(),
+  studentCount: import_zod.z.number(),
+  myStatus: import_zod.z.enum(["none", "pending", "active", "rejected", "creator"]),
+  createdAt: import_zod.z.string()
+});
+async function buildCourses(ctx, db, viewerId, rows) {
+  const users2 = await loadUsers(db);
+  const ids = rows.map((r) => r.id);
+  const lessonRows = ids.length ? await db.select().from(courseLessons).where(import_drizzle_orm2.inArray(courseLessons.courseId, ids)) : [];
+  const enrollRows = ids.length ? await db.select().from(courseEnrollments).where(import_drizzle_orm2.inArray(courseEnrollments.courseId, ids)) : [];
+  const out = [];
+  for (const r of rows) {
+    const mine = enrollRows.find((e) => e.courseId === r.id && e.userId === viewerId);
+    out.push({
+      id: r.id,
+      title: r.title,
+      description: r.description,
+      coverUrl: await mediaUrl(ctx, r.coverKey),
+      priceAfn: r.priceAfn,
+      creator: await authorOutFor(ctx, users2, r.creatorId),
+      lessonCount: lessonRows.filter((l) => l.courseId === r.id).length,
+      studentCount: enrollRows.filter((e) => e.courseId === r.id && e.status === "active").length,
+      myStatus: r.creatorId === viewerId ? "creator" : mine ? mine.status : "none",
+      createdAt: r.createdAt.toISOString()
+    });
+  }
+  return out;
+}
+var TOPUP_FEE_SETTING = "topup_fee_percent";
+var TOPUP_ENABLED_SETTING = "topup_enabled";
+var DEFAULT_TOPUP_FEE_PERCENT = 5;
+var TOPUP_OPERATORS = ["roshan", "etisalat", "awcc", "salaam", "atoma"];
+async function topupSettings(db) {
+  const feeRaw = await getSetting(db, TOPUP_FEE_SETTING);
+  const fee = feeRaw == null ? NaN : Number(feeRaw);
+  const enabledRaw = await getSetting(db, TOPUP_ENABLED_SETTING);
+  return {
+    enabled: enabledRaw !== "0",
+    feePercent: Number.isFinite(fee) && fee >= 0 && fee <= 50 ? fee : DEFAULT_TOPUP_FEE_PERCENT
+  };
+}
+var topupOrderOut = import_zod.z.object({
+  id: import_zod.z.number(),
+  operator: import_zod.z.string(),
+  phone: import_zod.z.string(),
+  amountAfn: import_zod.z.number(),
+  feeAfn: import_zod.z.number(),
+  totalAfn: import_zod.z.number(),
+  status: import_zod.z.enum(["pending", "sent", "rejected"]),
+  note: import_zod.z.string(),
+  userName: import_zod.z.string(),
+  userId: import_zod.z.number(),
+  createdAt: import_zod.z.string()
+});
+function toTopupOrderOut(r, userName) {
+  return {
+    id: r.id,
+    operator: r.operator,
+    phone: r.phone,
+    amountAfn: r.amountAfn,
+    feeAfn: r.feeAfn,
+    totalAfn: r.totalAfn,
+    status: r.status,
+    note: r.note,
+    userName,
+    userId: r.userId,
+    createdAt: r.createdAt.toISOString()
+  };
+}
+var listingOut = import_zod.z.object({
+  id: import_zod.z.number(),
+  kind: import_zod.z.enum(["car", "house"]),
+  title: import_zod.z.string(),
+  description: import_zod.z.string(),
+  priceAfn: import_zod.z.number(),
+  city: import_zod.z.string(),
+  phone: import_zod.z.string(),
+  photoUrls: import_zod.z.array(import_zod.z.string()),
+  seller: authorOut,
+  mine: import_zod.z.boolean(),
+  createdAt: import_zod.z.string()
+});
+async function buildListings(ctx, db, viewerId, rows) {
+  const users2 = await loadUsers(db);
+  const out = [];
+  for (const r of rows) {
+    let keys = [];
+    try {
+      const parsed = JSON.parse(r.photoKeys);
+      if (Array.isArray(parsed)) {
+        keys = parsed.filter((k) => typeof k === "string").slice(0, 6);
+      }
+    } catch {
+      keys = [];
+    }
+    const urls = [];
+    for (const k of keys) {
+      const u = await mediaUrl(ctx, k);
+      if (u)
+        urls.push(u);
+    }
+    out.push({
+      id: r.id,
+      kind: r.kind,
+      title: r.title,
+      description: r.description,
+      priceAfn: r.priceAfn,
+      city: r.city,
+      phone: r.phone,
+      photoUrls: urls,
+      seller: await authorOutFor(ctx, users2, r.sellerId),
+      mine: r.sellerId === viewerId,
+      createdAt: r.createdAt.toISOString()
+    });
+  }
+  return out;
+}
 var Actions = {
   listProfiles: defineAction({
     description: "Returns only the signed-in device's own profile (looked up by the userId saved on this device) so the app can restore its session. It never lists other people's accounts: the welcome screen must not expose the user directory.",
@@ -30418,7 +30675,7 @@ var Actions = {
       unread: import_zod.z.number(),
       items: import_zod.z.array(import_zod.z.object({
         id: import_zod.z.number(),
-        kind: import_zod.z.enum(["like", "comment", "reply", "follow", "friend", "mention", "live", "gift"]),
+        kind: import_zod.z.enum(["like", "comment", "reply", "follow", "friend", "mention", "live", "gift", "topup", "course"]),
         actor: userOut,
         postId: import_zod.z.number().nullable(),
         liveId: import_zod.z.number().nullable(),
@@ -33586,10 +33843,688 @@ var Actions = {
       ctx.invalidateQueries();
       return { id: row.id };
     }
+  }),
+  getArticles: defineAction({
+    description: "Lists published long-form articles, newest first; optionally only one author's, or filtered by a search word.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      authorId: import_zod.z.number().int().positive().optional(),
+      search: import_zod.z.string().trim().max(100).default("")
+    }),
+    response: import_zod.z.object({ articles: import_zod.z.array(articleOut) }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      let rows = await db.select().from(articles).orderBy(import_drizzle_orm2.desc(articles.id)).limit(100);
+      if (args.authorId)
+        rows = rows.filter((r) => r.authorId === args.authorId);
+      const q = args.search.toLowerCase();
+      if (q) {
+        rows = rows.filter((r) => r.title.toLowerCase().includes(q) || r.body.toLowerCase().includes(q));
+      }
+      return { articles: await buildArticles(ctx, db, args.userId, rows.slice(0, 60), false) };
+    }
+  }),
+  getArticle: defineAction({
+    description: "Returns one article in full with its comments, for the reading view.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      articleId: import_zod.z.number().int().positive()
+    }),
+    response: import_zod.z.object({
+      article: articleOut.nullable(),
+      comments: import_zod.z.array(import_zod.z.object({
+        id: import_zod.z.number(),
+        author: authorOut,
+        text: import_zod.z.string(),
+        createdAt: import_zod.z.string()
+      }))
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [row] = await db.select().from(articles).where(import_drizzle_orm2.eq(articles.id, args.articleId));
+      if (!row)
+        return { article: null, comments: [] };
+      const [article] = await buildArticles(ctx, db, args.userId, [row], true);
+      const users2 = await loadUsers(db);
+      const commentRows = await db.select().from(articleComments).where(import_drizzle_orm2.eq(articleComments.articleId, args.articleId)).orderBy(articleComments.id);
+      const comments2 = [];
+      for (const c of commentRows) {
+        comments2.push({
+          id: c.id,
+          author: await authorOutFor(ctx, users2, c.authorId),
+          text: c.text,
+          createdAt: c.createdAt.toISOString()
+        });
+      }
+      return { article: article ?? null, comments: comments2 };
+    }
+  }),
+  createArticle: defineAction({
+    description: "Publishes a new long-form article with an optional cover photo.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      title: import_zod.z.string().trim().min(1).max(200),
+      body: import_zod.z.string().trim().min(1).max(30000),
+      cover: mediaIn
+    }),
+    response: import_zod.z.object({ id: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const coverKey = await storeMedia(ctx, args.cover);
+      const [row] = await db.insert(articles).values({ authorId: args.userId, title: args.title, body: args.body, coverKey }).returning({ id: articles.id });
+      if (!row)
+        throw new Error("createArticle failed");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    }
+  }),
+  deleteArticle: defineAction({
+    description: "Deletes the viewer's own article with its likes and comments.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      articleId: import_zod.z.number().int().positive()
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [row] = await db.select().from(articles).where(import_drizzle_orm2.eq(articles.id, args.articleId));
+      if (!row || row.authorId !== args.userId)
+        throw new Error("article not found");
+      await db.delete(articleLikes).where(import_drizzle_orm2.eq(articleLikes.articleId, args.articleId));
+      await db.delete(articleComments).where(import_drizzle_orm2.eq(articleComments.articleId, args.articleId));
+      await db.delete(articles).where(import_drizzle_orm2.eq(articles.id, args.articleId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  toggleArticleLike: defineAction({
+    description: "Likes or unlikes an article.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      articleId: import_zod.z.number().int().positive()
+    }),
+    response: import_zod.z.object({ liked: import_zod.z.boolean(), likeCount: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const [article] = await db.select().from(articles).where(import_drizzle_orm2.eq(articles.id, args.articleId));
+      if (!article)
+        throw new Error("article not found");
+      const existing = await db.select().from(articleLikes).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(articleLikes.articleId, args.articleId), import_drizzle_orm2.eq(articleLikes.userId, args.userId)));
+      let liked;
+      if (existing.length) {
+        await db.delete(articleLikes).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(articleLikes.articleId, args.articleId), import_drizzle_orm2.eq(articleLikes.userId, args.userId)));
+        liked = false;
+      } else {
+        await db.insert(articleLikes).values({
+          articleId: args.articleId,
+          userId: args.userId
+        });
+        liked = true;
+        await notify(db, {
+          userId: article.authorId,
+          actorId: args.userId,
+          kind: "like",
+          text: article.title
+        });
+      }
+      const all = await db.select().from(articleLikes).where(import_drizzle_orm2.eq(articleLikes.articleId, args.articleId));
+      ctx.invalidateQueries();
+      return { liked, likeCount: all.length };
+    }
+  }),
+  addArticleComment: defineAction({
+    description: "Adds a comment under an article.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      articleId: import_zod.z.number().int().positive(),
+      text: import_zod.z.string().trim().min(1).max(1000)
+    }),
+    response: import_zod.z.object({ id: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const [article] = await db.select().from(articles).where(import_drizzle_orm2.eq(articles.id, args.articleId));
+      if (!article)
+        throw new Error("article not found");
+      const [row] = await db.insert(articleComments).values({ articleId: args.articleId, authorId: args.userId, text: args.text }).returning({ id: articleComments.id });
+      if (!row)
+        throw new Error("addArticleComment failed");
+      await notify(db, {
+        userId: article.authorId,
+        actorId: args.userId,
+        kind: "comment",
+        text: args.text
+      });
+      ctx.invalidateQueries();
+      return { id: row.id };
+    }
+  }),
+  getCourses: defineAction({
+    description: "Lists courses for browsing, with the viewer's enrollment status on each; optionally filtered by a search word.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      search: import_zod.z.string().trim().max(100).default("")
+    }),
+    response: import_zod.z.object({ courses: import_zod.z.array(courseOut) }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      let rows = await db.select().from(courses).orderBy(import_drizzle_orm2.desc(courses.id)).limit(100);
+      const q = args.search.toLowerCase();
+      if (q) {
+        rows = rows.filter((r) => r.title.toLowerCase().includes(q) || r.description.toLowerCase().includes(q));
+      }
+      return { courses: await buildCourses(ctx, db, args.userId, rows.slice(0, 60)) };
+    }
+  }),
+  getCourse: defineAction({
+    description: "Returns one course with its lessons; lesson text and video are only included for the creator and actively enrolled students.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      courseId: import_zod.z.number().int().positive()
+    }),
+    response: import_zod.z.object({
+      course: courseOut.nullable(),
+      lessons: import_zod.z.array(import_zod.z.object({
+        id: import_zod.z.number(),
+        title: import_zod.z.string(),
+        body: import_zod.z.string(),
+        videoUrl: import_zod.z.string().nullable(),
+        locked: import_zod.z.boolean()
+      }))
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [row] = await db.select().from(courses).where(import_drizzle_orm2.eq(courses.id, args.courseId));
+      if (!row)
+        return { course: null, lessons: [] };
+      const [course] = await buildCourses(ctx, db, args.userId, [row]);
+      const hasAccess = course?.myStatus === "creator" || course?.myStatus === "active";
+      const lessonRows = await db.select().from(courseLessons).where(import_drizzle_orm2.eq(courseLessons.courseId, args.courseId)).orderBy(courseLessons.sort, courseLessons.id);
+      const lessons = [];
+      for (const l of lessonRows) {
+        lessons.push({
+          id: l.id,
+          title: l.title,
+          body: hasAccess ? l.body : "",
+          videoUrl: hasAccess ? await mediaUrl(ctx, l.videoKey) : null,
+          locked: !hasAccess
+        });
+      }
+      return { course: course ?? null, lessons };
+    }
+  }),
+  createCourse: defineAction({
+    description: "Creates a course (price 0 = free) with an optional cover photo; lessons are added separately.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      title: import_zod.z.string().trim().min(1).max(200),
+      description: import_zod.z.string().trim().max(3000).default(""),
+      priceAfn: import_zod.z.number().int().min(0).max(1e5),
+      cover: mediaIn
+    }),
+    response: import_zod.z.object({ id: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const coverKey = await storeMedia(ctx, args.cover);
+      const [row] = await db.insert(courses).values({
+        creatorId: args.userId,
+        title: args.title,
+        description: args.description,
+        priceAfn: args.priceAfn,
+        coverKey
+      }).returning({ id: courses.id });
+      if (!row)
+        throw new Error("createCourse failed");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    }
+  }),
+  addCourseLesson: defineAction({
+    description: "Adds a lesson (text and/or video) to the viewer's own course.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      courseId: import_zod.z.number().int().positive(),
+      title: import_zod.z.string().trim().min(1).max(200),
+      body: import_zod.z.string().trim().max(30000).default(""),
+      video: videoMediaIn
+    }),
+    response: import_zod.z.object({ id: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const [course] = await db.select().from(courses).where(import_drizzle_orm2.eq(courses.id, args.courseId));
+      if (!course || course.creatorId !== args.userId) {
+        throw new Error("course not found");
+      }
+      if (!args.body && !args.video)
+        throw new Error("lesson_empty");
+      const existing = await db.select().from(courseLessons).where(import_drizzle_orm2.eq(courseLessons.courseId, args.courseId));
+      const videoKey = await storeMedia(ctx, args.video);
+      const [row] = await db.insert(courseLessons).values({
+        courseId: args.courseId,
+        title: args.title,
+        body: args.body,
+        videoKey,
+        sort: existing.length
+      }).returning({ id: courseLessons.id });
+      if (!row)
+        throw new Error("addCourseLesson failed");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    }
+  }),
+  deleteCourse: defineAction({
+    description: "Deletes the viewer's own course with its lessons and enrollments.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      courseId: import_zod.z.number().int().positive()
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [course] = await db.select().from(courses).where(import_drizzle_orm2.eq(courses.id, args.courseId));
+      if (!course || course.creatorId !== args.userId) {
+        throw new Error("course not found");
+      }
+      await db.delete(courseLessons).where(import_drizzle_orm2.eq(courseLessons.courseId, args.courseId));
+      await db.delete(courseEnrollments).where(import_drizzle_orm2.eq(courseEnrollments.courseId, args.courseId));
+      await db.delete(courses).where(import_drizzle_orm2.eq(courses.id, args.courseId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  enrollCourse: defineAction({
+    description: "Enrolls the viewer in a course: free courses activate instantly; paid courses record a pending HesabPay payment request for admin approval.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      courseId: import_zod.z.number().int().positive(),
+      note: import_zod.z.string().trim().max(300).default("")
+    }),
+    response: import_zod.z.object({
+      status: import_zod.z.enum(["pending", "active", "rejected"]),
+      priceAfn: import_zod.z.number(),
+      hesabpayNumber: import_zod.z.string()
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const [course] = await db.select().from(courses).where(import_drizzle_orm2.eq(courses.id, args.courseId));
+      if (!course)
+        throw new Error("course not found");
+      if (course.creatorId === args.userId)
+        throw new Error("own_course");
+      const [existing] = await db.select().from(courseEnrollments).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(courseEnrollments.courseId, args.courseId), import_drizzle_orm2.eq(courseEnrollments.userId, args.userId)));
+      if (existing && existing.status !== "rejected") {
+        return {
+          status: existing.status,
+          priceAfn: existing.priceAfn,
+          hesabpayNumber: HESABPAY_NUMBER
+        };
+      }
+      const status = course.priceAfn > 0 ? "pending" : "active";
+      if (existing) {
+        await db.update(courseEnrollments).set({
+          status,
+          note: args.note,
+          priceAfn: course.priceAfn,
+          decidedAt: status === "active" ? new Date : null
+        }).where(import_drizzle_orm2.eq(courseEnrollments.id, existing.id));
+      } else {
+        await db.insert(courseEnrollments).values({
+          courseId: args.courseId,
+          userId: args.userId,
+          status,
+          note: args.note,
+          priceAfn: course.priceAfn,
+          decidedAt: status === "active" ? new Date : null
+        });
+      }
+      await notify(db, {
+        userId: course.creatorId,
+        actorId: args.userId,
+        kind: "course",
+        text: course.title
+      });
+      ctx.invalidateQueries();
+      return { status, priceAfn: course.priceAfn, hesabpayNumber: HESABPAY_NUMBER };
+    }
+  }),
+  getMyCourses: defineAction({
+    description: "The viewer's own courses (students, pending requests, earnings record) and the courses they enrolled in.",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
+    response: import_zod.z.object({
+      created: import_zod.z.array(courseOut.extend({
+        pendingCount: import_zod.z.number(),
+        earningsAfn: import_zod.z.number()
+      })),
+      enrolled: import_zod.z.array(import_zod.z.object({
+        courseId: import_zod.z.number(),
+        title: import_zod.z.string(),
+        coverUrl: import_zod.z.string().nullable(),
+        status: import_zod.z.enum(["pending", "active", "rejected"]),
+        priceAfn: import_zod.z.number()
+      }))
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const myRows = await db.select().from(courses).where(import_drizzle_orm2.eq(courses.creatorId, args.userId)).orderBy(import_drizzle_orm2.desc(courses.id));
+      const built = await buildCourses(ctx, db, args.userId, myRows);
+      const enrollments = myRows.length ? await db.select().from(courseEnrollments).where(import_drizzle_orm2.inArray(courseEnrollments.courseId, myRows.map((r) => r.id))) : [];
+      const created = built.map((c) => ({
+        ...c,
+        pendingCount: enrollments.filter((e) => e.courseId === c.id && e.status === "pending").length,
+        earningsAfn: enrollments.filter((e) => e.courseId === c.id && e.status === "active").reduce((s, e) => s + e.priceAfn, 0)
+      }));
+      const myEnrollments = await db.select().from(courseEnrollments).where(import_drizzle_orm2.eq(courseEnrollments.userId, args.userId)).orderBy(import_drizzle_orm2.desc(courseEnrollments.id));
+      const enrolled = [];
+      for (const e of myEnrollments) {
+        const [course] = await db.select().from(courses).where(import_drizzle_orm2.eq(courses.id, e.courseId));
+        if (!course)
+          continue;
+        enrolled.push({
+          courseId: course.id,
+          title: course.title,
+          coverUrl: await mediaUrl(ctx, course.coverKey),
+          status: e.status,
+          priceAfn: e.priceAfn
+        });
+      }
+      return { created, enrolled };
+    }
+  }),
+  adminGetCourseRequests: defineAction({
+    description: "Admin only: paid-course enrollment requests waiting for approval, plus recent decisions.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      password: import_zod.z.string().max(100)
+    }),
+    response: import_zod.z.object({
+      requests: import_zod.z.array(import_zod.z.object({
+        id: import_zod.z.number(),
+        courseId: import_zod.z.number(),
+        courseTitle: import_zod.z.string(),
+        creatorName: import_zod.z.string(),
+        studentName: import_zod.z.string(),
+        studentId: import_zod.z.number(),
+        priceAfn: import_zod.z.number(),
+        note: import_zod.z.string(),
+        status: import_zod.z.enum(["pending", "active", "rejected"]),
+        createdAt: import_zod.z.string()
+      }))
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await requireAdmin(db, args.userId, args.password);
+      const rows = await db.select().from(courseEnrollments).orderBy(import_drizzle_orm2.desc(courseEnrollments.id)).limit(100);
+      const users2 = await loadUsers(db);
+      const requests = [];
+      for (const r of rows) {
+        if (r.priceAfn <= 0 && r.status !== "pending")
+          continue;
+        const [course] = await db.select().from(courses).where(import_drizzle_orm2.eq(courses.id, r.courseId));
+        if (!course)
+          continue;
+        requests.push({
+          id: r.id,
+          courseId: course.id,
+          courseTitle: course.title,
+          creatorName: users2.get(course.creatorId)?.name ?? "?",
+          studentName: users2.get(r.userId)?.name ?? "?",
+          studentId: r.userId,
+          priceAfn: r.priceAfn,
+          note: r.note,
+          status: r.status,
+          createdAt: r.createdAt.toISOString()
+        });
+      }
+      return { requests };
+    }
+  }),
+  adminDecideCourseEnrollment: defineAction({
+    description: "Admin only: approves (activates) or rejects a paid-course enrollment after checking the HesabPay payment.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      password: import_zod.z.string().max(100),
+      enrollmentId: import_zod.z.number().int().positive(),
+      decision: import_zod.z.enum(["active", "rejected"])
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await requireAdmin(db, args.userId, args.password);
+      const [row] = await db.select().from(courseEnrollments).where(import_drizzle_orm2.eq(courseEnrollments.id, args.enrollmentId));
+      if (!row)
+        throw new Error("enrollment not found");
+      await db.update(courseEnrollments).set({ status: args.decision, decidedAt: new Date }).where(import_drizzle_orm2.eq(courseEnrollments.id, args.enrollmentId));
+      const [course] = await db.select().from(courses).where(import_drizzle_orm2.eq(courses.id, row.courseId));
+      await notify(db, {
+        userId: row.userId,
+        actorId: args.userId,
+        kind: "course",
+        text: course?.title ?? ""
+      });
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  getTopupInfo: defineAction({
+    description: "Returns whether mobile top-up is on, the service fee percent, the HesabPay number, and the viewer's own top-up orders.",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
+    response: import_zod.z.object({
+      enabled: import_zod.z.boolean(),
+      feePercent: import_zod.z.number(),
+      hesabpayNumber: import_zod.z.string(),
+      orders: import_zod.z.array(topupOrderOut)
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const settings = await topupSettings(db);
+      const [me] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, args.userId));
+      const rows = await db.select().from(topupOrders).where(import_drizzle_orm2.eq(topupOrders.userId, args.userId)).orderBy(import_drizzle_orm2.desc(topupOrders.id)).limit(30);
+      return {
+        enabled: settings.enabled,
+        feePercent: settings.feePercent,
+        hesabpayNumber: HESABPAY_NUMBER,
+        orders: rows.map((r) => toTopupOrderOut(r, me?.name ?? ""))
+      };
+    }
+  }),
+  createTopupOrder: defineAction({
+    description: "Places a mobile top-up order after the user pays amount + service fee via HesabPay; the admin sends it manually and marks it sent.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      operator: import_zod.z.enum(TOPUP_OPERATORS),
+      phone: import_zod.z.string().trim().min(9).max(20),
+      amountAfn: import_zod.z.number().int().min(10).max(1e4),
+      note: import_zod.z.string().trim().max(300).default("")
+    }),
+    response: import_zod.z.object({
+      id: import_zod.z.number(),
+      feeAfn: import_zod.z.number(),
+      totalAfn: import_zod.z.number(),
+      status: import_zod.z.enum(["pending", "sent", "rejected"])
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const settings = await topupSettings(db);
+      if (!settings.enabled)
+        throw new Error("topup_disabled");
+      const digits = args.phone.replace(/[\s\-()]/g, "");
+      if (!/^\+?\d{9,15}$/.test(digits))
+        throw new Error("invalid_phone");
+      const feeAfn = Math.round(args.amountAfn * settings.feePercent / 100);
+      const totalAfn = args.amountAfn + feeAfn;
+      const [row] = await db.insert(topupOrders).values({
+        userId: args.userId,
+        operator: args.operator,
+        phone: digits,
+        amountAfn: args.amountAfn,
+        feeAfn,
+        totalAfn,
+        status: "pending",
+        note: args.note
+      }).returning({ id: topupOrders.id });
+      if (!row)
+        throw new Error("createTopupOrder failed");
+      ctx.invalidateQueries();
+      return { id: row.id, feeAfn, totalAfn, status: "pending" };
+    }
+  }),
+  adminGetTopupOrders: defineAction({
+    description: "Admin only: the mobile top-up order queue (pending first) and the current fee / on-off settings.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      password: import_zod.z.string().max(100)
+    }),
+    response: import_zod.z.object({
+      enabled: import_zod.z.boolean(),
+      feePercent: import_zod.z.number(),
+      orders: import_zod.z.array(topupOrderOut)
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await requireAdmin(db, args.userId, args.password);
+      const settings = await topupSettings(db);
+      const users2 = await loadUsers(db);
+      const rows = await db.select().from(topupOrders).orderBy(import_drizzle_orm2.desc(topupOrders.id)).limit(100);
+      const orders = rows.map((r) => toTopupOrderOut(r, users2.get(r.userId)?.name ?? "?")).sort((a, b) => a.status === "pending" && b.status !== "pending" ? -1 : b.status === "pending" && a.status !== "pending" ? 1 : b.id - a.id);
+      return { enabled: settings.enabled, feePercent: settings.feePercent, orders };
+    }
+  }),
+  adminDecideTopupOrder: defineAction({
+    description: "Admin only: marks a top-up order sent (after sending it manually) or rejected; the user is notified either way.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      password: import_zod.z.string().max(100),
+      orderId: import_zod.z.number().int().positive(),
+      decision: import_zod.z.enum(["sent", "rejected"])
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await requireAdmin(db, args.userId, args.password);
+      const [row] = await db.select().from(topupOrders).where(import_drizzle_orm2.eq(topupOrders.id, args.orderId));
+      if (!row)
+        throw new Error("order not found");
+      await db.update(topupOrders).set({ status: args.decision, decidedAt: new Date }).where(import_drizzle_orm2.eq(topupOrders.id, args.orderId));
+      await notify(db, {
+        userId: row.userId,
+        actorId: args.userId,
+        kind: "topup",
+        text: `${row.operator} ${row.amountAfn} AFN · ${args.decision}`
+      });
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  adminSetTopupSettings: defineAction({
+    description: "Admin only: sets the top-up service fee percent and switches top-up on or off.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      password: import_zod.z.string().max(100),
+      feePercent: import_zod.z.number().min(0).max(50),
+      enabled: import_zod.z.boolean()
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await requireAdmin(db, args.userId, args.password);
+      await setSetting(db, TOPUP_FEE_SETTING, String(args.feePercent));
+      await setSetting(db, TOPUP_ENABLED_SETTING, args.enabled ? "1" : "0");
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  getListings: defineAction({
+    description: "Lists car or real-estate listings, newest first; filterable by city, search word, or only the viewer's own.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      kind: import_zod.z.enum(["car", "house"]),
+      city: import_zod.z.string().trim().max(60).default(""),
+      search: import_zod.z.string().trim().max(100).default(""),
+      mineOnly: import_zod.z.boolean().default(false)
+    }),
+    response: import_zod.z.object({ listings: import_zod.z.array(listingOut) }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      let rows = await db.select().from(listings).where(import_drizzle_orm2.eq(listings.kind, args.kind)).orderBy(import_drizzle_orm2.desc(listings.id)).limit(100);
+      if (args.mineOnly)
+        rows = rows.filter((r) => r.sellerId === args.userId);
+      const city = args.city.toLowerCase();
+      if (city)
+        rows = rows.filter((r) => r.city.toLowerCase().includes(city));
+      const q = args.search.toLowerCase();
+      if (q) {
+        rows = rows.filter((r) => r.title.toLowerCase().includes(q) || r.description.toLowerCase().includes(q) || r.city.toLowerCase().includes(q));
+      }
+      return { listings: await buildListings(ctx, db, args.userId, rows.slice(0, 60)) };
+    }
+  }),
+  createListing: defineAction({
+    description: "Posts a car or real-estate listing with up to six photos.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      kind: import_zod.z.enum(["car", "house"]),
+      title: import_zod.z.string().trim().min(1).max(200),
+      description: import_zod.z.string().trim().max(3000).default(""),
+      priceAfn: import_zod.z.number().int().min(0).max(1e8),
+      city: import_zod.z.string().trim().max(60).default(""),
+      phone: import_zod.z.string().trim().max(20).default(""),
+      photos: import_zod.z.array(import_zod.z.object({
+        dataBase64: import_zod.z.string().min(1).max(24000000),
+        mimeType: import_zod.z.string().min(1).max(120)
+      })).max(6).default([])
+    }),
+    response: import_zod.z.object({ id: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const keys = [];
+      for (const photo of args.photos) {
+        const key = await storeMedia(ctx, photo);
+        if (key)
+          keys.push(key);
+      }
+      const [row] = await db.insert(listings).values({
+        sellerId: args.userId,
+        kind: args.kind,
+        title: args.title,
+        description: args.description,
+        priceAfn: args.priceAfn,
+        city: args.city,
+        phone: args.phone,
+        photoKeys: JSON.stringify(keys)
+      }).returning({ id: listings.id });
+      if (!row)
+        throw new Error("createListing failed");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    }
+  }),
+  deleteListing: defineAction({
+    description: "Deletes the viewer's own car or real-estate listing.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      listingId: import_zod.z.number().int().positive()
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [row] = await db.select().from(listings).where(import_drizzle_orm2.eq(listings.id, args.listingId));
+      if (!row || row.sellerId !== args.userId)
+        throw new Error("listing not found");
+      await db.delete(listings).where(import_drizzle_orm2.eq(listings.id, args.listingId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
   })
 };
 
-// ../../tmp/arika-cloudflare-v19/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v20/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
