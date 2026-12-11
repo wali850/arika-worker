@@ -28438,18 +28438,20 @@ async function exchangeGoogleCode(args, options = {}) {
       clearTimeout(timer);
     }
   } catch {
-    throw new Error("google_code_exchange_failed");
+    throw new Error("google_exchange_failed:network");
   }
-  if (!response.ok)
-    throw new Error("google_code_exchange_failed");
   let parsed;
   try {
     parsed = await response.json();
   } catch {
-    throw new Error("google_code_exchange_failed");
+    throw new Error(response.ok ? "google_exchange_failed:bad_response" : `google_exchange_failed:http_${response.status}`);
+  }
+  if (!response.ok) {
+    const upstream = isRecord(parsed) && typeof parsed.error === "string" ? parsed.error.replace(/[^a-z0-9_]/gi, "").slice(0, 64) : "";
+    throw new Error(`google_exchange_failed:${upstream || `http_${response.status}`}`);
   }
   if (!isRecord(parsed) || typeof parsed.id_token !== "string" || parsed.id_token === "") {
-    throw new Error("google_code_exchange_failed");
+    throw new Error("google_exchange_failed:no_id_token");
   }
   return parsed.id_token;
 }
@@ -28796,7 +28798,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 22;
+var CLIENT_VERSION = 23;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -30236,30 +30238,55 @@ var Actions = {
     }
   }),
   signInWithGoogleCode: defineAction({
-    description: "Completes Sign in with Google from the OAuth authorization-code redirect flow: exchanges the one-time code Google redirected back with at Google's token endpoint (using the server-only Client Secret), verifies the returned ID token's RS256 signature against Google's JWKS plus issuer, audience, expiry and verified email, then signs into the existing account with that Google sub or verified email (including the admin — never duplicated) or creates a new account. Throws google_not_configured, google_redirect_invalid, google_code_exchange_failed, invalid_google_token, google_email_unverified, google_account_conflict or account_banned.",
+    description: "Completes Sign in with Google from the OAuth authorization-code redirect flow: exchanges the one-time code Google redirected back with at Google's token endpoint (using the server-only Client Secret), verifies the returned ID token's RS256 signature against Google's JWKS plus issuer, audience, expiry and verified email, then signs into the existing account with that Google sub or verified email (including the admin — never duplicated) or creates a new account. Never throws: returns {user, created, error} where error is a stage code (google_not_configured, google_redirect_invalid, google_exchange_failed:<upstream>, google_verify_failed, google_link_failed, google_email_unverified, google_account_conflict or account_banned).",
     request: import_zod.z.object({
       code: import_zod.z.string().trim().min(1).max(2048),
       redirectUri: import_zod.z.string().trim().min(1).max(512)
     }),
-    response: import_zod.z.object({ user: userOut, created: import_zod.z.boolean() }),
+    response: import_zod.z.object({
+      user: userOut.nullable(),
+      created: import_zod.z.boolean(),
+      error: import_zod.z.string().nullable()
+    }),
     async handler(ctx, args) {
-      const db = ctx.db();
-      await ensureAdminRole(db);
-      await enforcePaidFeatureIntegrity(db);
-      const config = await getGoogleSignInConfig(db);
-      if (!config)
-        throw new Error("google_not_configured");
-      if (!isValidGoogleRedirectUri(args.redirectUri)) {
-        throw new Error("google_redirect_invalid");
+      let stage = "google_setup_failed";
+      try {
+        const db = ctx.db();
+        await ensureAdminRole(db);
+        await enforcePaidFeatureIntegrity(db);
+        stage = "google_not_configured";
+        const config = await getGoogleSignInConfig(db);
+        if (!config)
+          return { user: null, created: false, error: stage };
+        if (!isValidGoogleRedirectUri(args.redirectUri)) {
+          return { user: null, created: false, error: "google_redirect_invalid" };
+        }
+        stage = "google_exchange_failed";
+        const idToken = await exchangeGoogleCode({
+          code: args.code,
+          clientId: config.clientId,
+          clientSecret: config.clientSecret,
+          redirectUri: args.redirectUri
+        });
+        stage = "google_verify_failed";
+        const claims = await verifyGoogleIdToken(idToken, config.clientId);
+        stage = "google_link_failed";
+        const result = await signInWithGoogleClaims(ctx, db, claims);
+        return { ...result, error: null };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        const known = [
+          "google_exchange_failed",
+          "google_email_unverified",
+          "google_account_conflict",
+          "account_banned"
+        ].find((code) => msg.startsWith(code));
+        return {
+          user: null,
+          created: false,
+          error: known ? msg.slice(0, 96) : stage
+        };
       }
-      const idToken = await exchangeGoogleCode({
-        code: args.code,
-        clientId: config.clientId,
-        clientSecret: config.clientSecret,
-        redirectUri: args.redirectUri
-      });
-      const claims = await verifyGoogleIdToken(idToken, config.clientId);
-      return await signInWithGoogleClaims(ctx, db, claims);
     }
   }),
   signInWithGoogle: defineAction({
@@ -30267,16 +30294,35 @@ var Actions = {
     request: import_zod.z.object({
       credential: import_zod.z.string().trim().min(1).max(8192)
     }),
-    response: import_zod.z.object({ user: userOut, created: import_zod.z.boolean() }),
+    response: import_zod.z.object({
+      user: userOut.nullable(),
+      created: import_zod.z.boolean(),
+      error: import_zod.z.string().nullable()
+    }),
     async handler(ctx, args) {
-      const db = ctx.db();
-      await ensureAdminRole(db);
-      await enforcePaidFeatureIntegrity(db);
-      const config = await getGoogleSignInConfig(db);
-      if (!config)
-        throw new Error("google_not_configured");
-      const claims = await verifyGoogleIdToken(args.credential, config.clientId);
-      return await signInWithGoogleClaims(ctx, db, claims);
+      let stage = "google_setup_failed";
+      try {
+        const db = ctx.db();
+        await ensureAdminRole(db);
+        await enforcePaidFeatureIntegrity(db);
+        stage = "google_not_configured";
+        const config = await getGoogleSignInConfig(db);
+        if (!config)
+          return { user: null, created: false, error: stage };
+        stage = "google_verify_failed";
+        const claims = await verifyGoogleIdToken(args.credential, config.clientId);
+        stage = "google_link_failed";
+        const result = await signInWithGoogleClaims(ctx, db, claims);
+        return { ...result, error: null };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        const known = [
+          "google_email_unverified",
+          "google_account_conflict",
+          "account_banned"
+        ].find((code) => msg.startsWith(code));
+        return { user: null, created: false, error: known ?? stage };
+      }
     }
   }),
   getAccountSecurity: defineAction({
@@ -34645,7 +34691,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v22/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v23/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
