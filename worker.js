@@ -28798,7 +28798,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 23;
+var CLIENT_VERSION = 24;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -30161,18 +30161,23 @@ var Actions = {
     }
   }),
   getClientInfo: defineAction({
-    description: "Returns the current client version the server expects (a running app whose bundled version is older reloads itself once) plus the public Google sign-in Client ID — only when BOTH the Client ID and the server-only Client Secret are configured, so the welcome screen shows the Google button only when the redirect flow will actually work.",
+    description: "Returns the current client version the server expects (a running app whose bundled version is older reloads itself once), the public Google sign-in Client ID when one is configured (the phone app's native account picker needs only the ID), and googleRedirectReady — true only when the server-only Client Secret is also configured, so the welcome screen shows the Google button in a plain browser only when the redirect flow will actually work.",
     request: import_zod.z.object({}),
     response: import_zod.z.object({
       clientVersion: import_zod.z.number(),
-      googleClientId: import_zod.z.string().nullable()
+      googleClientId: import_zod.z.string().nullable(),
+      googleRedirectReady: import_zod.z.boolean()
     }),
     async handler(ctx) {
       const db = ctx.db();
-      const config = await getGoogleSignInConfig(db);
+      const [clientId, config] = await Promise.all([
+        getGoogleClientId(db),
+        getGoogleSignInConfig(db)
+      ]);
       return {
         clientVersion: CLIENT_VERSION,
-        googleClientId: config?.clientId ?? null
+        googleClientId: clientId,
+        googleRedirectReady: config != null
       };
     }
   }),
@@ -30290,7 +30295,7 @@ var Actions = {
     }
   }),
   signInWithGoogle: defineAction({
-    description: "Legacy: signs in (or creates the account) with a Google ID token from Google Identity Services, verified the same way as the redirect flow. The current client uses signInWithGoogleCode; this remains for older cached bundles. Throws google_not_configured, invalid_google_token, google_email_unverified, google_account_conflict or account_banned.",
+    description: "Signs in (or creates the account) with a Google ID token from the phone app's native account picker (which lists all Google accounts on the device), verified the same way as the redirect flow: RS256 signature against Google's JWKS plus issuer, audience (the configured Web Client ID — no Client Secret needed), expiry and verified email, then the existing account with that Google sub or verified email (including the admin — never duplicated) or a new account. Never throws: returns {user, created, error} where error is a stage code (google_not_configured, google_verify_failed, google_link_failed, google_email_unverified, google_account_conflict or account_banned).",
     request: import_zod.z.object({
       credential: import_zod.z.string().trim().min(1).max(8192)
     }),
@@ -30306,11 +30311,11 @@ var Actions = {
         await ensureAdminRole(db);
         await enforcePaidFeatureIntegrity(db);
         stage = "google_not_configured";
-        const config = await getGoogleSignInConfig(db);
-        if (!config)
+        const clientId = await getGoogleClientId(db);
+        if (!clientId)
           return { user: null, created: false, error: stage };
         stage = "google_verify_failed";
-        const claims = await verifyGoogleIdToken(args.credential, config.clientId);
+        const claims = await verifyGoogleIdToken(args.credential, clientId);
         stage = "google_link_failed";
         const result = await signInWithGoogleClaims(ctx, db, claims);
         return { ...result, error: null };
@@ -32217,7 +32222,7 @@ var Actions = {
     }
   }),
   adminSetGoogleSignInSettings: defineAction({
-    description: "Admin: saves the Google OAuth Client ID and, when a non-empty clientSecret is supplied, the Client Secret for the redirect sign-in flow. The secret is write-only: stored server-side, never returned or logged; an empty/absent clientSecret keeps the stored one. An empty Client ID turns Google sign-in off and hides the button; the button appears only when both values are set.",
+    description: "Admin: saves the Google OAuth Client ID and, when a non-empty clientSecret is supplied, the Client Secret for the browser redirect sign-in flow. The secret is write-only: stored server-side, never returned or logged; an empty/absent clientSecret keeps the stored one. An empty Client ID turns Google sign-in off and hides the button; the Client ID alone enables the phone app's native account list, while the browser button also needs the secret.",
     request: import_zod.z.object({
       userId: import_zod.z.number().int().positive(),
       password: import_zod.z.string().min(1).max(100),
@@ -34691,7 +34696,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v23/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v24/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
