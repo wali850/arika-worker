@@ -28476,7 +28476,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 17;
+var CLIENT_VERSION = 18;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -29119,8 +29119,12 @@ async function collectSounds(ctx, db) {
   const postRows = await db.select({
     id: posts.id,
     authorId: posts.authorId,
+    text: posts.text,
     fx: posts.fx,
-    audioKey: posts.audioKey
+    audioKey: posts.audioKey,
+    videoKey: posts.videoKey,
+    coverKey: posts.coverKey,
+    privacy: posts.privacy
   }).from(posts).orderBy(import_drizzle_orm2.desc(posts.id)).limit(2000);
   const users2 = await loadUsers(db);
   for (const p of postRows) {
@@ -29138,18 +29142,21 @@ async function collectSounds(ctx, db) {
       byKey.set(fx.sound, seed);
       seeds.push(seed);
     }
-    if (p.audioKey) {
+    const ownMediaKey = p.audioKey || p.videoKey;
+    if (ownMediaKey && !fx.sound && p.privacy === "public") {
       const key = `orig-${p.id}`;
       if (!byKey.has(key)) {
         const author = users2.get(p.authorId);
+        const caption = p.text.replace(/\s+/g, " ").trim();
         const seed = {
           key,
-          title: "",
+          title: caption.slice(0, 80),
           artist: author?.name ?? "",
-          audioUrl: await mediaUrl(ctx, p.audioKey) ?? "",
-          thumbUrl: author?.avatarKey ? await mediaUrl(ctx, author.avatarKey) : null,
+          audioUrl: await mediaUrl(ctx, ownMediaKey) ?? "",
+          thumbUrl: p.coverKey ? await mediaUrl(ctx, p.coverKey) : author?.avatarKey ? await mediaUrl(ctx, author.avatarKey) : null,
           durationSec: 0,
-          source: "original"
+          source: "original",
+          aliases: caption.slice(0, 300)
         };
         byKey.set(key, seed);
         seeds.push(seed);
@@ -29160,14 +29167,20 @@ async function collectSounds(ctx, db) {
 }
 async function soundPostCounts(db) {
   const counts = new Map;
-  const rows = await db.select({ id: posts.id, fx: posts.fx, audioKey: posts.audioKey }).from(posts).limit(4000);
+  const rows = await db.select({
+    id: posts.id,
+    fx: posts.fx,
+    audioKey: posts.audioKey,
+    videoKey: posts.videoKey,
+    privacy: posts.privacy
+  }).from(posts).limit(4000);
   for (const p of rows) {
     const key = parseFx(p.fx).sound;
     if (key)
       counts.set(key, (counts.get(key) ?? 0) + 1);
-    if (p.audioKey) {
-      const key = `orig-${p.id}`;
-      counts.set(key, (counts.get(key) ?? 0) + 1);
+    if ((p.audioKey || p.videoKey) && !key && p.privacy === "public") {
+      const origKey = `orig-${p.id}`;
+      counts.set(origKey, (counts.get(origKey) ?? 0) + 1);
     }
   }
   return counts;
@@ -29190,13 +29203,41 @@ function withCounts(seeds, counts, favs) {
   }));
 }
 var normText = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
+var PLURAL_SUFFIXES = ["ګانې", "ونه", "انې", "ان", "ې"];
+function expandSearchTerms(query, maxTerms) {
+  const phrase = query.trim().replace(/\s+/g, " ");
+  if (!phrase)
+    return [];
+  const terms = [];
+  const add = (term) => {
+    if (term && !terms.includes(term) && terms.length < maxTerms) {
+      terms.push(term);
+    }
+  };
+  add(phrase);
+  const words = phrase.split(" ").filter((w) => w.length >= 2);
+  for (const word of words)
+    add(word);
+  for (const word of words) {
+    for (const suffix of PLURAL_SUFFIXES) {
+      if (word.endsWith(suffix) && word.length - suffix.length >= 3) {
+        add(word.slice(0, word.length - suffix.length));
+        break;
+      }
+    }
+  }
+  for (const term of [...terms.slice(1)]) {
+    add(term.replace(/ي/g, "ی").replace(/ك/g, "ک"));
+  }
+  return terms;
+}
 var ITUNES_HEADERS = {
   "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
   Accept: "application/json",
   "Accept-Language": "en-US,en;q=0.9"
 };
-async function fetchItunesTracks(query) {
-  const startUrl = "https://itunes.apple.com/search?media=music&entity=song&limit=25&term=" + encodeURIComponent(query);
+async function fetchItunesTracks(query, media = "music") {
+  const startUrl = media === "podcast" ? "https://itunes.apple.com/search?media=podcast&entity=podcastEpisode&limit=15&term=" + encodeURIComponent(query) : "https://itunes.apple.com/search?media=music&entity=song&limit=25&term=" + encodeURIComponent(query);
   let lastError = "unknown error";
   for (let attempt = 0;attempt < 3; attempt++) {
     if (attempt > 0 && lastError.startsWith("HTTP 429")) {
@@ -29241,17 +29282,25 @@ async function fetchItunesTracks(query) {
   }
   return { error: lastError };
 }
-async function registerItunesTracks(ctx, db, tracks) {
-  const usable = tracks.filter((tr) => tr.trackId && tr.trackName && tr.previewUrl);
+async function registerOnlineTracks(ctx, db, items) {
+  const usable = items.filter((it) => it.key && it.title && it.audioUrl);
   const existing = new Map((await db.select().from(soundCatalog)).map((r) => [r.key, r]));
   const seeds = [];
+  const seen = new Set;
   let artworkBudget = 10;
-  for (const tr of usable) {
-    const key = `itunes-${tr.trackId}`;
-    const found = existing.get(key);
+  for (const it of usable) {
+    if (seen.has(it.key))
+      continue;
+    seen.add(it.key);
+    const found = existing.get(it.key);
     if (found) {
+      if (it.key.startsWith("deezer-") && it.audioUrl !== found.audioUrl) {
+        await db.update(soundCatalog).set({ audioUrl: it.audioUrl, durationSec: it.durationSec }).where(import_drizzle_orm2.eq(soundCatalog.key, it.key));
+        found.audioUrl = it.audioUrl;
+        found.durationSec = it.durationSec;
+      }
       seeds.push({
-        key,
+        key: it.key,
         title: found.title,
         artist: found.artist,
         audioUrl: found.audioUrl,
@@ -29262,21 +29311,24 @@ async function registerItunesTracks(ctx, db, tracks) {
       continue;
     }
     let thumbKey = null;
-    if (tr.artworkUrl100 && artworkBudget > 0) {
+    if (it.artworkUrl && artworkBudget > 0) {
       artworkBudget--;
       try {
         const actrl = new AbortController;
         const atimer = setTimeout(() => actrl.abort(), 4000);
-        const ares = await fetch(tr.artworkUrl100, {
+        const ares = await fetch(it.artworkUrl, {
           signal: actrl.signal,
           headers: ITUNES_HEADERS
         });
         clearTimeout(atimer);
         if (ares.ok) {
           const bytes = new Uint8Array(await ares.arrayBuffer());
-          if (bytes.length > 0 && bytes.length < 300000) {
-            thumbKey = `sound-thumb/${tr.trackId}`;
-            await ctx.blobs.put(thumbKey, bytes, { contentType: "image/jpeg" });
+          const ctype = ares.headers.get("content-type") ?? "";
+          if (bytes.length > 0 && bytes.length < 500000) {
+            thumbKey = `sound-thumb/${it.key.replace(/[^A-Za-z0-9._-]/g, "_")}`;
+            await ctx.blobs.put(thumbKey, bytes, {
+              contentType: ctype.startsWith("image/") ? ctype : "image/jpeg"
+            });
           }
         }
       } catch {
@@ -29284,16 +29336,16 @@ async function registerItunesTracks(ctx, db, tracks) {
       }
     }
     const row = {
-      key,
-      title: (tr.trackName ?? "").slice(0, 200),
-      artist: (tr.artistName ?? "").slice(0, 200),
-      audioUrl: tr.previewUrl ?? "",
+      key: it.key,
+      title: it.title.slice(0, 200),
+      artist: it.artist.slice(0, 200),
+      audioUrl: it.audioUrl,
       thumbKey,
-      durationSec: Math.round((tr.trackTimeMillis ?? 30000) / 1000)
+      durationSec: Math.max(0, Math.min(86400, Math.round(it.durationSec)))
     };
     await db.insert(soundCatalog).values(row).onConflictDoNothing({ target: soundCatalog.key });
     seeds.push({
-      key,
+      key: it.key,
       title: row.title,
       artist: row.artist,
       audioUrl: row.audioUrl,
@@ -29304,13 +29356,54 @@ async function registerItunesTracks(ctx, db, tracks) {
   }
   return seeds;
 }
-async function searchItunes(ctx, db, query) {
-  const fetched = await fetchItunesTracks(query);
-  if ("error" in fetched) {
-    console.error(`searchItunes failed for query ${JSON.stringify(query)}: ${fetched.error}`);
-    return { seeds: null, error: fetched.error };
+function itunesToOnline(tr, media) {
+  const audioUrl = tr.previewUrl || tr.episodeUrl || "";
+  if (!tr.trackId || !tr.trackName || !audioUrl.startsWith("https://")) {
+    return null;
   }
-  const seeds = await registerItunesTracks(ctx, db, fetched.tracks);
+  return {
+    key: media === "podcast" ? `podcast-${tr.trackId}` : `itunes-${tr.trackId}`,
+    title: tr.trackName,
+    artist: tr.artistName || tr.collectionName || "",
+    audioUrl,
+    artworkUrl: tr.artworkUrl100 || tr.artworkUrl160 || undefined,
+    durationSec: Math.round((tr.trackTimeMillis ?? 30000) / 1000)
+  };
+}
+async function searchItunes(ctx, db, query) {
+  const terms = expandSearchTerms(query, 4);
+  const jobs = [];
+  const jobMedia = [];
+  for (const term of terms) {
+    jobs.push(fetchItunesTracks(term, "music"));
+    jobMedia.push("music");
+    jobs.push(fetchItunesTracks(term, "podcast"));
+    jobMedia.push("podcast");
+  }
+  const results = await Promise.all(jobs);
+  const items = [];
+  const seenKeys = new Set;
+  let failures = 0;
+  let lastError = "unknown error";
+  results.forEach((r, i) => {
+    if ("error" in r) {
+      failures++;
+      lastError = r.error;
+      return;
+    }
+    for (const tr of r.tracks) {
+      const item = itunesToOnline(tr, jobMedia[i] ?? "music");
+      if (!item || seenKeys.has(item.key))
+        continue;
+      seenKeys.add(item.key);
+      items.push(item);
+    }
+  });
+  if (failures === results.length) {
+    console.error(`searchItunes failed for query ${JSON.stringify(query)}: ${lastError}`);
+    return { seeds: null, error: lastError };
+  }
+  const seeds = await registerOnlineTracks(ctx, db, items);
   return { seeds, error: null };
 }
 function isAppleHostedUrl(raw, hostSuffix) {
@@ -29320,6 +29413,28 @@ function isAppleHostedUrl(raw, hostSuffix) {
   } catch {
     return false;
   }
+}
+function isHttpsAudioFileUrl(raw) {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" && !u.username && !u.password && /\.(mp3|m4a|aac|ogg|oga|wav)$/i.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+var ARCHIVE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+function archiveSoundUrls(identifier, file) {
+  if (!ARCHIVE_ID_RE.test(identifier) || identifier.includes(".."))
+    return null;
+  const cleanFile = file.trim();
+  if (!cleanFile || cleanFile.includes("..") || cleanFile.startsWith("/") || cleanFile.includes("\\") || !/\.(mp3|m4a|aac|ogg|oga|wav)$/i.test(cleanFile)) {
+    return null;
+  }
+  const encodedFile = cleanFile.split("/").map((seg) => encodeURIComponent(seg)).join("/");
+  return {
+    audioUrl: `https://archive.org/download/${identifier}/${encodedFile}`,
+    artworkUrl: `https://archive.org/services/img/${identifier}`
+  };
 }
 var Actions = {
   listProfiles: defineAction({
@@ -31422,7 +31537,7 @@ var Actions = {
     }
   }),
   getSounds: defineAction({
-    description: "The TikTok-style sound picker: tabs (trending ranked by real in-app post counts, for-you from your circle's posts, your favorites, your recent) plus search in any language over the app's own catalog AND the free keyless iTunes Search API (30-second previews). Online results are registered into the catalog with owned artwork. When the online fetch fails, onlineAvailable is false and onlineError carries the exact failure detail (HTTP status or fetch error) for diagnosis. Note: Apple's edge rate-limits this server-side fetch on the deployed Worker (HTTP 429), so the picker primarily searches iTunes from the user's own browser and registers finds via registerOnlineSounds; this action's catalog results and its server fetch are the fallback.",
+    description: "The TikTok-style sound picker: tabs (trending ranked by real in-app post counts, for-you from your circle's posts, your favorites, your recent) plus search in any language over the app's own catalog AND free keyless online sources — iTunes songs, iTunes podcast episodes (poems, stories, talks), Deezer and Archive.org audio — so poems, short stories, humor, advice and everything else are findable, not only songs. The typed phrase and each word of it are searched separately and merged, exact-phrase matches first. Online results are registered into the catalog with owned artwork. When every server-side online fetch fails, onlineAvailable is false and onlineError carries the exact failure detail (HTTP status or fetch error) for diagnosis. Note: Apple's edge rate-limits this server-side fetch on the deployed Worker (HTTP 429), so the picker primarily searches all four sources from the user's own browser and registers finds via registerOnlineSounds; this action's catalog results and its server fetch are the fallback.",
     request: import_zod.z.object({
       userId: import_zod.z.number().int().positive(),
       tab: import_zod.z.enum(["trending", "foryou", "favorites", "recent"]).default("trending"),
@@ -31445,7 +31560,11 @@ var Actions = {
       let onlineAvailable = true;
       let onlineError = null;
       if (q) {
-        const local = seeds.filter((s) => normText(`${s.title} ${s.artist} ${s.aliases ?? ""}`).includes(q));
+        const words = expandSearchTerms(args.query, 5).slice(1).map(normText).filter((w) => w.length >= 2);
+        const local = seeds.filter((s) => {
+          const hay = normText(`${s.title} ${s.artist} ${s.aliases ?? ""}`);
+          return hay.includes(q) || words.some((w) => hay.includes(w));
+        });
         const online = await searchItunes(ctx, db, args.query);
         if (online.seeds === null) {
           onlineAvailable = false;
@@ -31462,14 +31581,20 @@ var Actions = {
             local.push(s);
           }
         }
-        const merged = withCounts(local, counts, favs).sort((a, b) => b.postCount - a.postCount);
-        return { sounds: merged.slice(0, 40), onlineAvailable, onlineError };
+        const merged = withCounts(local, counts, favs).sort((a, b) => {
+          const ea = normText(`${a.title} ${a.artist}`).includes(q) ? 1 : 0;
+          const eb = normText(`${b.title} ${b.artist}`).includes(q) ? 1 : 0;
+          return eb - ea || b.postCount - a.postCount;
+        });
+        return { sounds: merged.slice(0, 60), onlineAvailable, onlineError };
       }
       if (args.tab === "favorites") {
         const rows = await db.select().from(soundFavorites).where(import_drizzle_orm2.eq(soundFavorites.userId, args.userId)).orderBy(import_drizzle_orm2.desc(soundFavorites.id));
         const out = [];
         for (const r of rows) {
           const seed = byKey.get(r.soundKey);
+          if (!seed && r.soundKey.startsWith("orig-"))
+            continue;
           out.push({
             key: r.soundKey,
             title: seed?.title || r.title,
@@ -31485,10 +31610,16 @@ var Actions = {
         return { sounds: out, onlineAvailable, onlineError };
       }
       if (args.tab === "recent") {
-        const mine = await db.select({ fx: posts.fx, audioKey: posts.audioKey, id: posts.id }).from(posts).where(import_drizzle_orm2.eq(posts.authorId, args.userId)).orderBy(import_drizzle_orm2.desc(posts.id)).limit(100);
+        const mine = await db.select({
+          fx: posts.fx,
+          audioKey: posts.audioKey,
+          videoKey: posts.videoKey,
+          privacy: posts.privacy,
+          id: posts.id
+        }).from(posts).where(import_drizzle_orm2.eq(posts.authorId, args.userId)).orderBy(import_drizzle_orm2.desc(posts.id)).limit(100);
         const keys = [];
         for (const p of mine) {
-          const key = parseFx(p.fx).sound || (p.audioKey ? `orig-${p.id}` : "");
+          const key = parseFx(p.fx).sound || ((p.audioKey || p.videoKey) && p.privacy === "public" ? `orig-${p.id}` : "");
           if (key && !keys.includes(key))
             keys.push(key);
         }
@@ -31523,38 +31654,83 @@ var Actions = {
     }
   }),
   registerOnlineSounds: defineAction({
-    description: "Registers iTunes tracks the user's own browser found via the iTunes Search API into the shared sound catalog (artwork copied into owned storage), so browser-searched sounds stay searchable in-app and collect post counts. Needed because Apple's edge rate-limits the server-side search fetch (HTTP 429 from the Worker's shared egress IPs) while the same search from the phone's browser succeeds. Only Apple-hosted preview/artwork URLs are accepted.",
+    description: "Registers online sounds the user's own browser found (iTunes songs, iTunes podcast episodes, Deezer, Archive.org audio) into the shared sound catalog, artwork copied into owned storage, so browser-searched sounds stay searchable in-app for everyone and collect post counts. Needed because Apple's edge rate-limits the server-side search fetch (HTTP 429 from the Worker's shared egress IPs) while the same search from the phone's browser succeeds. URLs are strictly validated per source: iTunes songs only from Apple's hosts, podcast episodes only as https audio files, Deezer only from dzcdn.net, Archive.org URLs are built server-side from the item identifier and file name — arbitrary URLs are rejected.",
     request: import_zod.z.object({
       userId: import_zod.z.number().int().positive(),
       tracks: import_zod.z.array(import_zod.z.object({
-        trackId: import_zod.z.number().int().positive(),
+        key: import_zod.z.string().trim().max(160).default(""),
+        trackId: import_zod.z.number().int().min(0).default(0),
         title: import_zod.z.string().trim().min(1).max(200),
         artist: import_zod.z.string().max(200).default(""),
-        previewUrl: import_zod.z.string().max(1000),
+        previewUrl: import_zod.z.string().max(1000).default(""),
         artworkUrl: import_zod.z.string().max(1000).default(""),
-        durationSec: import_zod.z.number().int().min(0).max(3600).default(30)
-      })).min(1).max(25)
+        archiveFile: import_zod.z.string().trim().max(300).default(""),
+        durationSec: import_zod.z.number().int().min(0).max(86400).default(30)
+      })).min(1).max(40)
     }),
     response: import_zod.z.object({ registered: import_zod.z.number() }),
     handler: async (ctx, args) => {
       const db = ctx.db();
       await assertNotBanned(db, args.userId);
-      const tracks = [];
+      const items = [];
       for (const t of args.tracks) {
-        if (!isAppleHostedUrl(t.previewUrl, "itunes.apple.com"))
-          continue;
-        tracks.push({
-          trackId: t.trackId,
-          trackName: t.title,
-          artistName: t.artist,
-          previewUrl: t.previewUrl,
-          artworkUrl100: t.artworkUrl && isAppleHostedUrl(t.artworkUrl, "mzstatic.com") ? t.artworkUrl : undefined,
-          trackTimeMillis: t.durationSec * 1000
-        });
+        const key = t.key || (t.trackId > 0 ? `itunes-${t.trackId}` : "");
+        if (key.startsWith("itunes-")) {
+          if (!/^itunes-\d+$/.test(key))
+            continue;
+          if (!isAppleHostedUrl(t.previewUrl, "itunes.apple.com"))
+            continue;
+          items.push({
+            key,
+            title: t.title,
+            artist: t.artist,
+            audioUrl: t.previewUrl,
+            artworkUrl: t.artworkUrl && isAppleHostedUrl(t.artworkUrl, "mzstatic.com") ? t.artworkUrl : undefined,
+            durationSec: t.durationSec
+          });
+        } else if (key.startsWith("podcast-")) {
+          if (!/^podcast-\d+$/.test(key))
+            continue;
+          if (!isHttpsAudioFileUrl(t.previewUrl))
+            continue;
+          items.push({
+            key,
+            title: t.title,
+            artist: t.artist,
+            audioUrl: t.previewUrl,
+            artworkUrl: t.artworkUrl && isAppleHostedUrl(t.artworkUrl, "mzstatic.com") ? t.artworkUrl : undefined,
+            durationSec: t.durationSec
+          });
+        } else if (key.startsWith("deezer-")) {
+          if (!/^deezer-\d+$/.test(key))
+            continue;
+          if (!isAppleHostedUrl(t.previewUrl, "dzcdn.net"))
+            continue;
+          items.push({
+            key,
+            title: t.title,
+            artist: t.artist,
+            audioUrl: t.previewUrl,
+            artworkUrl: t.artworkUrl && isAppleHostedUrl(t.artworkUrl, "dzcdn.net") ? t.artworkUrl : undefined,
+            durationSec: t.durationSec
+          });
+        } else if (key.startsWith("archive-")) {
+          const urls = archiveSoundUrls(key.slice("archive-".length), t.archiveFile);
+          if (!urls)
+            continue;
+          items.push({
+            key,
+            title: t.title,
+            artist: t.artist,
+            audioUrl: urls.audioUrl,
+            artworkUrl: urls.artworkUrl,
+            durationSec: t.durationSec
+          });
+        }
       }
-      if (tracks.length === 0)
+      if (items.length === 0)
         return { registered: 0 };
-      const seeds = await registerItunesTracks(ctx, db, tracks);
+      const seeds = await registerOnlineTracks(ctx, db, items);
       return { registered: seeds.length };
     }
   }),
@@ -31578,7 +31754,7 @@ var Actions = {
         return { favorite: false };
       }
       let thumbKey = null;
-      if (args.soundKey.startsWith("itunes-")) {
+      if (args.soundKey.startsWith("itunes-") || args.soundKey.startsWith("podcast-") || args.soundKey.startsWith("archive-") || args.soundKey.startsWith("deezer-")) {
         const [cat] = await db.select().from(soundCatalog).where(import_drizzle_orm2.eq(soundCatalog.key, args.soundKey));
         thumbKey = cat?.thumbKey ?? null;
       }
@@ -32983,7 +33159,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v16/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v18/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
