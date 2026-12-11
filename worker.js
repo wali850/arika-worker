@@ -28798,7 +28798,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 25;
+var CLIENT_VERSION = 24;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -29008,30 +29008,7 @@ async function getSetting(db, key) {
   return row?.value ?? null;
 }
 async function setSetting(db, key, value) {
-  try {
-    await db.insert(appSettings).values({ key, value }).onConflictDoUpdate({ target: appSettings.key, set: { value } });
-  } catch {
-    await db.delete(appSettings).where(import_drizzle_orm2.eq(appSettings.key, key));
-    await db.insert(appSettings).values({ key, value });
-  }
-}
-function hasUsableAdminPassword(stored) {
-  if (!stored)
-    return false;
-  const [salt = "", hash = ""] = stored.split(":");
-  return salt !== "" && hash !== "";
-}
-async function resolveAdminUser(db, userId) {
-  const [me] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, userId));
-  if (!me)
-    return null;
-  if (me.role === "admin")
-    return me;
-  if (emailMatches(me.email, ADMIN_EMAIL)) {
-    const [fixed] = await db.update(users).set({ role: "admin", verified: true }).where(import_drizzle_orm2.eq(users.id, me.id)).returning();
-    return fixed ?? { ...me, role: "admin", verified: true };
-  }
-  return null;
+  await db.insert(appSettings).values({ key, value }).onConflictDoUpdate({ target: appSettings.key, set: { value } });
 }
 async function hashAdminPassword(password, salt) {
   const data = new TextEncoder().encode(`${salt}:${password}`);
@@ -29042,46 +29019,42 @@ function newSalt() {
   return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 async function requireAdmin(db, userId, password) {
-  const me = await resolveAdminUser(db, userId);
-  if (!me)
+  const [me] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, userId));
+  if (!me || me.role !== "admin")
     throw new Error("not_admin");
   const stored = await getSetting(db, "admin_pw");
-  if (!hasUsableAdminPassword(stored))
+  if (!stored)
     throw new Error("password_not_set");
-  const [salt = "", hash = ""] = (stored ?? "").split(":");
+  const [salt = "", hash = ""] = stored.split(":");
   if (await hashAdminPassword(password, salt) !== hash) {
     throw new Error("wrong_password");
   }
   return me;
 }
 async function enforcePaidFeatureIntegrity(db) {
-  try {
-    const reqs = await db.select().from(paymentRequests);
-    const approvedVerifyUsers = new Set(reqs.filter((r) => r.kind === "verify" && r.status === "approved").map((r) => r.userId));
-    const approvedBoostPosts = new Set(reqs.filter((r) => r.kind === "boost" && r.status === "approved" && r.postId != null).map((r) => r.postId));
-    const users2 = await db.select().from(users);
-    for (const u of users2) {
-      if (u.verified && u.role !== "admin" && !approvedVerifyUsers.has(u.id)) {
-        await db.update(users).set({ verified: false }).where(import_drizzle_orm2.eq(users.id, u.id));
-      }
+  const reqs = await db.select().from(paymentRequests);
+  const approvedVerifyUsers = new Set(reqs.filter((r) => r.kind === "verify" && r.status === "approved").map((r) => r.userId));
+  const approvedBoostPosts = new Set(reqs.filter((r) => r.kind === "boost" && r.status === "approved" && r.postId != null).map((r) => r.postId));
+  const users2 = await db.select().from(users);
+  for (const u of users2) {
+    if (u.verified && u.role !== "admin" && !approvedVerifyUsers.has(u.id)) {
+      await db.update(users).set({ verified: false }).where(import_drizzle_orm2.eq(users.id, u.id));
     }
-    const posts2 = await db.select().from(posts);
-    for (const p of posts2) {
-      if (p.boostedUntil != null && !approvedBoostPosts.has(p.id)) {
-        await db.update(posts).set({ boostedUntil: null }).where(import_drizzle_orm2.eq(posts.id, p.id));
-      }
+  }
+  const posts2 = await db.select().from(posts);
+  for (const p of posts2) {
+    if (p.boostedUntil != null && !approvedBoostPosts.has(p.id)) {
+      await db.update(posts).set({ boostedUntil: null }).where(import_drizzle_orm2.eq(posts.id, p.id));
     }
-  } catch {}
+  }
 }
 async function ensureAdminRole(db) {
-  try {
-    const rows = await db.select().from(users);
-    for (const u of rows) {
-      if (emailMatches(u.email, ADMIN_EMAIL) && u.role !== "admin") {
-        await db.update(users).set({ role: "admin", verified: true }).where(import_drizzle_orm2.eq(users.id, u.id));
-      }
+  const rows = await db.select().from(users);
+  for (const u of rows) {
+    if (emailMatches(u.email, ADMIN_EMAIL) && u.role !== "admin") {
+      await db.update(users).set({ role: "admin", verified: true }).where(import_drizzle_orm2.eq(users.id, u.id));
     }
-  } catch {}
+  }
 }
 async function assertNotBanned(db, userId) {
   const [me] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, userId));
@@ -30096,69 +30069,62 @@ var Actions = {
       bio: import_zod.z.string().trim().max(160).default(""),
       photo: mediaIn
     }),
-    response: import_zod.z.object({ user: userOut.nullable(), error: import_zod.z.string().nullable() }),
+    response: import_zod.z.object({ user: userOut }),
     async handler(ctx, args) {
-      try {
-        const db = ctx.db();
-        if (args.photo && !args.photo.mimeType.startsWith("image/")) {
-          return { user: null, error: "image_required" };
-        }
-        const existing = await db.select().from(users);
-        const email = normalizeEmail(args.email);
-        if (email !== "" && !/.+@.+\..+/.test(email)) {
-          return { user: null, error: "invalid_email" };
-        }
-        if (email !== "" && existing.some((u) => emailMatches(u.email, email))) {
-          return { user: null, error: "email_in_use" };
-        }
-        const phone = normalizePhone(args.phone);
-        if (phone !== "" && !isValidPhone(phone))
-          return { user: null, error: "invalid_phone" };
-        if (phone !== "" && existing.some((u) => u.phone != null && phoneKey(u.phone) === phoneKey(phone))) {
-          return { user: null, error: "phone_in_use" };
-        }
-        if (args.password !== "" && args.password.length < 4) {
-          return { user: null, error: "password_too_short" };
-        }
-        let username = args.username.toLowerCase().replace(/[^a-z0-9_.]/g, "");
-        if (!username)
-          username = "user";
-        const base = username;
-        let n = 1;
-        while (existing.some((u) => u.username === username)) {
-          n += 1;
-          username = `${base}${n}`;
-        }
-        const color = PALETTE[existing.length % PALETTE.length] ?? "#1877F2";
-        const isOwner = email !== "" && email === ADMIN_EMAIL;
-        const avatarKey = await storeMedia(ctx, args.photo);
-        let passwordHash = null;
-        if (args.password !== "") {
-          const salt = newSalt();
-          passwordHash = `${salt}:${await hashAdminPassword(args.password, salt)}`;
-        }
-        const [row] = await db.insert(users).values({
-          name: args.name,
-          username,
-          email,
-          passwordHash,
-          phone: phone === "" ? null : phone,
-          bio: args.bio,
-          avatarKey,
-          color,
-          role: isOwner ? "admin" : "user",
-          verified: isOwner
-        }).returning();
-        if (!row)
-          return { user: null, error: "create_profile_failed:insert" };
-        ctx.invalidateQueries();
-        return { user: await toUserOut(ctx, row), error: null };
-      } catch (err) {
-        return {
-          user: null,
-          error: `create_profile_failed:${err instanceof Error ? err.message.slice(0, 96) : "unknown"}`
-        };
+      const db = ctx.db();
+      if (args.photo && !args.photo.mimeType.startsWith("image/")) {
+        throw new Error("image_required");
       }
+      const existing = await db.select().from(users);
+      const email = normalizeEmail(args.email);
+      if (email !== "" && !/.+@.+\..+/.test(email)) {
+        throw new Error("invalid_email");
+      }
+      if (email !== "" && existing.some((u) => emailMatches(u.email, email))) {
+        throw new Error("email_in_use");
+      }
+      const phone = normalizePhone(args.phone);
+      if (phone !== "" && !isValidPhone(phone))
+        throw new Error("invalid_phone");
+      if (phone !== "" && existing.some((u) => u.phone != null && phoneKey(u.phone) === phoneKey(phone))) {
+        throw new Error("phone_in_use");
+      }
+      if (args.password !== "" && args.password.length < 4) {
+        throw new Error("password_too_short");
+      }
+      let username = args.username.toLowerCase().replace(/[^a-z0-9_.]/g, "");
+      if (!username)
+        username = "user";
+      const base = username;
+      let n = 1;
+      while (existing.some((u) => u.username === username)) {
+        n += 1;
+        username = `${base}${n}`;
+      }
+      const color = PALETTE[existing.length % PALETTE.length] ?? "#1877F2";
+      const isOwner = email !== "" && email === ADMIN_EMAIL;
+      const avatarKey = await storeMedia(ctx, args.photo);
+      let passwordHash = null;
+      if (args.password !== "") {
+        const salt = newSalt();
+        passwordHash = `${salt}:${await hashAdminPassword(args.password, salt)}`;
+      }
+      const [row] = await db.insert(users).values({
+        name: args.name,
+        username,
+        email,
+        passwordHash,
+        phone: phone === "" ? null : phone,
+        bio: args.bio,
+        avatarKey,
+        color,
+        role: isOwner ? "admin" : "user",
+        verified: isOwner
+      }).returning();
+      if (!row)
+        throw new Error("createProfile failed");
+      ctx.invalidateQueries();
+      return { user: await toUserOut(ctx, row) };
     }
   }),
   findByEmail: defineAction({
@@ -30216,7 +30182,7 @@ var Actions = {
     }
   }),
   signIn: defineAction({
-    description: "Signs in with email + password. Stage flow: no_account ONLY when no account uses the email; enter_password when the account has a real password but none was supplied yet; set_password when a legacy account has no usable password yet — password_hash NULL, empty, or malformed all count as no password (the password supplied on the follow-up call becomes its password and signs in); google_only when the account is Google-linked and has no password yet, so nobody can claim it by typing a password for its email — sign in with Google first, then set a password in the profile; signed_in with the user on success. Never throws: failures return in the error field as a stage code (wrong_password, password_too_short, sign_in_failed:<stage>) so the welcome screen always shows the real reason instead of a generic save error.",
+    description: "Signs in with email + password. Stage flow: no_account ONLY when no account uses the email; enter_password when the account has a real password but none was supplied yet; set_password when a legacy account has no usable password yet — password_hash NULL, empty, or malformed all count as no password (the password supplied on the follow-up call becomes its password and signs in); google_only when the account is Google-linked and has no password yet, so nobody can claim it by typing a password for its email — sign in with Google first, then set a password in the profile; signed_in with the user on success. Throws wrong_password on a password mismatch and password_too_short when a first password is under 4 characters.",
     request: import_zod.z.object({
       email: emailIn,
       password: import_zod.z.string().max(100).default("")
@@ -30227,81 +30193,53 @@ var Actions = {
         "no_account",
         "enter_password",
         "set_password",
-        "google_only",
-        "error"
+        "google_only"
       ]),
       user: userOut.nullable(),
-      googleLinked: import_zod.z.boolean(),
-      error: import_zod.z.string().nullable()
+      googleLinked: import_zod.z.boolean()
     }),
     async handler(ctx, args) {
-      let stage = "lookup";
-      try {
-        const db = ctx.db();
-        await ensureAdminRole(db);
-        await enforcePaidFeatureIntegrity(db);
-        const email = normalizeEmail(args.email);
-        const rows = await db.select().from(users);
-        const found = rows.find((u) => emailMatches(u.email, email));
-        if (!found) {
-          return { stage: "no_account", user: null, googleLinked: false, error: null };
-        }
-        const googleLinked = found.googleSub != null;
-        if (!hasUsablePassword(found)) {
-          if (googleLinked) {
-            return { stage: "google_only", user: null, googleLinked: true, error: null };
-          }
-          if (!args.password) {
-            return { stage: "set_password", user: null, googleLinked: false, error: null };
-          }
-          if (args.password.length < 4) {
-            return {
-              stage: "set_password",
-              user: null,
-              googleLinked: false,
-              error: "password_too_short"
-            };
-          }
-          stage = "set_first_password";
-          const salt = newSalt();
-          const passwordHash = `${salt}:${await hashAdminPassword(args.password, salt)}`;
-          const [row] = await db.update(users).set({ passwordHash }).where(import_drizzle_orm2.eq(users.id, found.id)).returning();
-          ctx.invalidateQueries();
-          return {
-            stage: "signed_in",
-            user: await toUserOut(ctx, row ?? found),
-            googleLinked: false,
-            error: null
-          };
+      const db = ctx.db();
+      await ensureAdminRole(db);
+      await enforcePaidFeatureIntegrity(db);
+      const email = normalizeEmail(args.email);
+      const rows = await db.select().from(users);
+      const found = rows.find((u) => emailMatches(u.email, email));
+      if (!found) {
+        return { stage: "no_account", user: null, googleLinked: false };
+      }
+      const googleLinked = found.googleSub != null;
+      if (!hasUsablePassword(found)) {
+        if (googleLinked) {
+          return { stage: "google_only", user: null, googleLinked: true };
         }
         if (!args.password) {
-          return { stage: "enter_password", user: null, googleLinked, error: null };
+          return { stage: "set_password", user: null, googleLinked: false };
         }
-        const [salt = "", hash = ""] = (found.passwordHash ?? "").split(":");
-        stage = "verify_password";
-        if (await hashAdminPassword(args.password, salt) !== hash) {
-          return {
-            stage: "enter_password",
-            user: null,
-            googleLinked,
-            error: "wrong_password"
-          };
-        }
-        stage = "user_out";
+        if (args.password.length < 4)
+          throw new Error("password_too_short");
+        const salt = newSalt();
+        const passwordHash = `${salt}:${await hashAdminPassword(args.password, salt)}`;
+        const [row] = await db.update(users).set({ passwordHash }).where(import_drizzle_orm2.eq(users.id, found.id)).returning();
+        ctx.invalidateQueries();
         return {
           stage: "signed_in",
-          user: await toUserOut(ctx, found),
-          googleLinked,
-          error: null
-        };
-      } catch (err) {
-        return {
-          stage: "error",
-          user: null,
-          googleLinked: false,
-          error: `sign_in_failed:${stage}:${err instanceof Error ? err.message.slice(0, 96) : "unknown"}`
+          user: await toUserOut(ctx, row ?? found),
+          googleLinked: false
         };
       }
+      if (!args.password) {
+        return { stage: "enter_password", user: null, googleLinked };
+      }
+      const [salt = "", hash = ""] = (found.passwordHash ?? "").split(":");
+      if (await hashAdminPassword(args.password, salt) !== hash) {
+        throw new Error("wrong_password");
+      }
+      return {
+        stage: "signed_in",
+        user: await toUserOut(ctx, found),
+        googleLinked
+      };
     }
   }),
   signInWithGoogleCode: defineAction({
@@ -30706,12 +30644,10 @@ var Actions = {
         const users2 = await loadUsers(db);
         fx.taggedIds = [...new Set(fx.taggedIds)].filter((id) => users2.has(id) && id !== args.userId).slice(0, 20);
       }
-      const [imageKey, videoKey, audioKey, coverKey] = await Promise.all([
-        storeMedia(ctx, args.image),
-        storeMedia(ctx, args.video),
-        storeMedia(ctx, args.audio),
-        storeMedia(ctx, args.cover)
-      ]);
+      const imageKey = await storeMedia(ctx, args.image);
+      const videoKey = await storeMedia(ctx, args.video);
+      const audioKey = await storeMedia(ctx, args.audio);
+      const coverKey = await storeMedia(ctx, args.cover);
       const [row] = await db.insert(posts).values({
         authorId: args.userId,
         text: args.text,
@@ -31810,103 +31746,40 @@ var Actions = {
     }
   }),
   getAdminState: defineAction({
-    description: "Tells the admin panel whether the viewer is the admin (the owner's email always counts, with the role repaired if it drifted), whether the viewer is the super admin who may reset the panel password, and whether a usable admin password has been set. A database failure is reported in the error field instead of throwing, so the panel can show the real stage instead of silently pretending no password is set.",
+    description: "Tells the admin panel whether the viewer is the admin and whether an admin password has been set.",
     request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
-    response: import_zod.z.object({
-      isAdmin: import_zod.z.boolean(),
-      isSuperAdmin: import_zod.z.boolean(),
-      passwordSet: import_zod.z.boolean(),
-      error: import_zod.z.string().nullable()
-    }),
+    response: import_zod.z.object({ isAdmin: import_zod.z.boolean(), passwordSet: import_zod.z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db();
-      try {
-        const [me] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, args.userId));
-        const isSuperAdmin = !!me && emailMatches(me.email, ADMIN_EMAIL);
-        const admin = await resolveAdminUser(db, args.userId);
-        const stored = await getSetting(db, "admin_pw");
-        return {
-          isAdmin: admin != null,
-          isSuperAdmin,
-          passwordSet: hasUsableAdminPassword(stored),
-          error: null
-        };
-      } catch (err) {
-        return {
-          isAdmin: false,
-          isSuperAdmin: false,
-          passwordSet: false,
-          error: `admin_state_failed:${err instanceof Error ? err.message.slice(0, 120) : "unknown"}`
-        };
-      }
+      const [me] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, args.userId));
+      const stored = await getSetting(db, "admin_pw");
+      return { isAdmin: me?.role === "admin", passwordSet: stored != null };
     }
   }),
   adminSetPassword: defineAction({
-    description: "Sets or changes the admin panel password. The owner chooses it; only a salted hash is stored, never the password itself. The super admin (owner's email) may reset it by proving ownership with his account password (accountPassword) so Admin → Settings stays reachable; a bare userId is never proof; Never throws: failures return {ok:false, error} with a stage code (admin_set_password_failed:<stage>), because thrown errors reach the phone unmapped on the live Worker.",
+    description: "Sets or changes the admin panel password. The owner chooses it; only a salted hash is stored, never the password itself.",
     request: import_zod.z.object({
       userId: import_zod.z.number().int().positive(),
       newPassword: import_zod.z.string().min(4).max(100),
-      currentPassword: import_zod.z.string().max(100).default(""),
-      accountPassword: import_zod.z.string().max(100).default("")
+      currentPassword: import_zod.z.string().max(100).default("")
     }),
-    response: import_zod.z.object({ ok: import_zod.z.boolean(), error: import_zod.z.string().nullable() }),
+    response: okOut,
     async handler(ctx, args) {
       const db = ctx.db();
-      let me;
-      try {
-        me = await resolveAdminUser(db, args.userId);
-      } catch (err) {
-        return {
-          ok: false,
-          error: `admin_set_password_failed:lookup:${err instanceof Error ? err.message.slice(0, 120) : "unknown"}`
-        };
-      }
-      if (!me)
-        return { ok: false, error: "admin_set_password_failed:not_admin" };
-      const isSuperAdmin = emailMatches(me.email, ADMIN_EMAIL);
-      let stored;
-      try {
-        stored = await getSetting(db, "admin_pw");
-      } catch (err) {
-        return {
-          ok: false,
-          error: `admin_set_password_failed:read:${err instanceof Error ? err.message.slice(0, 120) : "unknown"}`
-        };
-      }
-      const currentOk = hasUsableAdminPassword(stored) && await hashAdminPassword(args.currentPassword, (stored ?? "").split(":")[0] ?? "") === ((stored ?? "").split(":")[1] ?? "");
-      if (!currentOk) {
-        if (hasUsableAdminPassword(stored) && !isSuperAdmin) {
-          return { ok: false, error: "wrong_password" };
-        }
-        if (isSuperAdmin && hasUsablePassword(me)) {
-          const [aSalt = "", aHash = ""] = (me.passwordHash ?? "").split(":");
-          const proofOk = args.accountPassword !== "" && await hashAdminPassword(args.accountPassword, aSalt) === aHash;
-          if (!proofOk) {
-            return {
-              ok: false,
-              error: args.accountPassword === "" ? "admin_reset_needs_account_password" : "wrong_account_password"
-            };
-          }
-        } else if (hasUsableAdminPassword(stored)) {
-          return { ok: false, error: "wrong_password" };
+      const [me] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, args.userId));
+      if (!me || me.role !== "admin")
+        throw new Error("not_admin");
+      const stored = await getSetting(db, "admin_pw");
+      if (stored) {
+        const [salt = "", hash = ""] = stored.split(":");
+        if (await hashAdminPassword(args.currentPassword, salt) !== hash) {
+          throw new Error("wrong_password");
         }
       }
-      try {
-        const salt = newSalt();
-        const hash = await hashAdminPassword(args.newPassword, salt);
-        await setSetting(db, "admin_pw", `${salt}:${hash}`);
-        const verify = await getSetting(db, "admin_pw");
-        if (!hasUsableAdminPassword(verify)) {
-          return { ok: false, error: "admin_set_password_failed:verify" };
-        }
-      } catch (err) {
-        return {
-          ok: false,
-          error: `admin_set_password_failed:write:${err instanceof Error ? err.message.slice(0, 120) : "unknown"}`
-        };
-      }
-      ctx.invalidateQueries();
-      return { ok: true, error: null };
+      const salt = newSalt();
+      const hash = await hashAdminPassword(args.newPassword, salt);
+      await setSetting(db, "admin_pw", `${salt}:${hash}`);
+      return { ok: true };
     }
   }),
   adminOverview: defineAction({
@@ -31935,7 +31808,6 @@ var Actions = {
         adminReply: import_zod.z.string().nullable(),
         createdAt: import_zod.z.string()
       })),
-      error: import_zod.z.string().nullable(),
       lives: import_zod.z.array(liveOut),
       users: import_zod.z.array(userOut.extend({
         postCount: import_zod.z.number(),
@@ -31958,27 +31830,7 @@ var Actions = {
     }),
     async handler(ctx, args) {
       const db = ctx.db();
-      try {
-        await requireAdmin(db, args.userId, args.password);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "";
-        const code = ["wrong_password", "not_admin", "password_not_set"].find((c) => msg.includes(c));
-        return {
-          stats: {
-            users: 0,
-            posts: 0,
-            groups: 0,
-            pages: 0,
-            pendingRequests: 0,
-            supportOpen: 0
-          },
-          error: code ?? `admin_unlock_failed:${msg.slice(0, 96) || "unknown"}`,
-          lives: [],
-          support: [],
-          users: [],
-          requests: []
-        };
-      }
+      await requireAdmin(db, args.userId, args.password);
       const users2 = await db.select().from(users).orderBy(users.id);
       const posts2 = await db.select().from(posts);
       const groups2 = await db.select().from(groups);
@@ -31995,7 +31847,6 @@ var Actions = {
       const outById = new Map(outs.map((o) => [o.id, o]));
       const postMap = new Map(posts2.map((p) => [p.id, p]));
       return {
-        error: null,
         stats: {
           users: users2.length,
           posts: posts2.length,
@@ -34845,7 +34696,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v25/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v24/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
