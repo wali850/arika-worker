@@ -28400,6 +28400,45 @@ var serviceListings = import_sqlite_core.sqliteTable("service_listings", {
   photoKeys: import_sqlite_core.text("photo_keys").notNull().default("[]"),
   createdAt: ts("created_at")
 });
+var ledgerCustomers = import_sqlite_core.sqliteTable("ledger_customers", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  ownerId: import_sqlite_core.integer("owner_id").notNull(),
+  kind: import_sqlite_core.text("kind", { enum: ["customer", "supplier"] }).notNull().default("customer"),
+  name: import_sqlite_core.text("name").notNull(),
+  phone: import_sqlite_core.text("phone").notNull().default(""),
+  note: import_sqlite_core.text("note").notNull().default(""),
+  createdAt: ts("created_at"),
+  updatedAt: ts("updated_at")
+});
+var ledgerProducts = import_sqlite_core.sqliteTable("ledger_products", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  ownerId: import_sqlite_core.integer("owner_id").notNull(),
+  name: import_sqlite_core.text("name").notNull(),
+  qty: import_sqlite_core.integer("qty").notNull().default(0),
+  buyPriceAfn: import_sqlite_core.integer("buy_price_afn").notNull().default(0),
+  sellPriceAfn: import_sqlite_core.integer("sell_price_afn").notNull().default(0),
+  lowStockAt: import_sqlite_core.integer("low_stock_at").notNull().default(5),
+  createdAt: ts("created_at"),
+  updatedAt: ts("updated_at")
+});
+var ledgerTransactions = import_sqlite_core.sqliteTable("ledger_transactions", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  ownerId: import_sqlite_core.integer("owner_id").notNull(),
+  customerId: import_sqlite_core.integer("customer_id"),
+  productId: import_sqlite_core.integer("product_id"),
+  kind: import_sqlite_core.text("kind", {
+    enum: ["credit", "payment", "sale", "expense", "stock_in", "stock_out"]
+  }).notNull(),
+  amountAfn: import_sqlite_core.integer("amount_afn").notNull().default(0),
+  qty: import_sqlite_core.integer("qty").notNull().default(0),
+  unitPriceAfn: import_sqlite_core.integer("unit_price_afn").notNull().default(0),
+  costAfn: import_sqlite_core.integer("cost_afn").notNull().default(0),
+  paymentMethod: import_sqlite_core.text("payment_method", { enum: ["cash", "credit"] }).notNull().default("cash"),
+  category: import_sqlite_core.text("category").notNull().default(""),
+  note: import_sqlite_core.text("note").notNull().default(""),
+  dueAt: import_sqlite_core.integer("due_at", { mode: "timestamp_ms" }),
+  createdAt: ts("created_at")
+});
 
 // workspace/ts-spaces/facebook-whatsapp-app/server/src/googleAuth.ts
 var GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
@@ -28811,7 +28850,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 34;
+var CLIENT_VERSION = 35;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -30130,6 +30169,51 @@ async function buildServiceListings(ctx, db, viewerId, rows) {
     });
   }
   return out;
+}
+var ledgerCustomerOut = import_zod.z.object({
+  id: import_zod.z.number(),
+  kind: import_zod.z.enum(["customer", "supplier"]),
+  name: import_zod.z.string(),
+  phone: import_zod.z.string(),
+  note: import_zod.z.string(),
+  balanceAfn: import_zod.z.number(),
+  createdAt: import_zod.z.string()
+});
+var ledgerProductOut = import_zod.z.object({
+  id: import_zod.z.number(),
+  name: import_zod.z.string(),
+  qty: import_zod.z.number(),
+  buyPriceAfn: import_zod.z.number(),
+  sellPriceAfn: import_zod.z.number(),
+  lowStockAt: import_zod.z.number(),
+  createdAt: import_zod.z.string()
+});
+var ledgerTxOut = import_zod.z.object({
+  id: import_zod.z.number(),
+  customerId: import_zod.z.number().nullable(),
+  productId: import_zod.z.number().nullable(),
+  kind: import_zod.z.enum(["credit", "payment", "sale", "expense", "stock_in", "stock_out"]),
+  amountAfn: import_zod.z.number(),
+  qty: import_zod.z.number(),
+  unitPriceAfn: import_zod.z.number(),
+  costAfn: import_zod.z.number(),
+  paymentMethod: import_zod.z.enum(["cash", "credit"]),
+  category: import_zod.z.string(),
+  note: import_zod.z.string(),
+  dueAt: import_zod.z.string().nullable(),
+  createdAt: import_zod.z.string()
+});
+async function ownLedgerCustomer(db, ownerId, id) {
+  const [row] = await db.select().from(ledgerCustomers).where(import_drizzle_orm2.eq(ledgerCustomers.id, id));
+  if (!row || row.ownerId !== ownerId)
+    throw new Error("ledger_customer_not_found");
+  return row;
+}
+async function ownLedgerProduct(db, ownerId, id) {
+  const [row] = await db.select().from(ledgerProducts).where(import_drizzle_orm2.eq(ledgerProducts.id, id));
+  if (!row || row.ownerId !== ownerId)
+    throw new Error("ledger_product_not_found");
+  return row;
 }
 var Actions = {
   listProfiles: defineAction({
@@ -35053,10 +35137,285 @@ var Actions = {
       ctx.invalidateQueries();
       return { ok: true };
     }
+  }),
+  getLedger: defineAction({
+    description: "Returns the signed-in shopkeeper's own ledger: customers/suppliers with derived balances, stock products, and transactions (newest first, up to 5000) for the dashboard, debts, sales, expenses and reports.",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
+    response: import_zod.z.object({
+      customers: import_zod.z.array(ledgerCustomerOut),
+      products: import_zod.z.array(ledgerProductOut),
+      transactions: import_zod.z.array(ledgerTxOut)
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const [customers, products, txs] = await Promise.all([
+        db.select().from(ledgerCustomers).where(import_drizzle_orm2.eq(ledgerCustomers.ownerId, args.userId)).orderBy(import_drizzle_orm2.desc(ledgerCustomers.id)).limit(1000),
+        db.select().from(ledgerProducts).where(import_drizzle_orm2.eq(ledgerProducts.ownerId, args.userId)).orderBy(import_drizzle_orm2.desc(ledgerProducts.id)).limit(1000),
+        db.select().from(ledgerTransactions).where(import_drizzle_orm2.eq(ledgerTransactions.ownerId, args.userId)).orderBy(import_drizzle_orm2.desc(ledgerTransactions.id)).limit(5000)
+      ]);
+      const balances = new Map;
+      for (const tx of txs) {
+        if (tx.customerId == null)
+          continue;
+        const delta = tx.kind === "credit" || tx.kind === "sale" && tx.paymentMethod === "credit" ? tx.amountAfn : tx.kind === "payment" ? -tx.amountAfn : 0;
+        if (delta !== 0)
+          balances.set(tx.customerId, (balances.get(tx.customerId) ?? 0) + delta);
+      }
+      return {
+        customers: customers.map((c) => ({
+          id: c.id,
+          kind: c.kind,
+          name: c.name,
+          phone: c.phone,
+          note: c.note,
+          balanceAfn: balances.get(c.id) ?? 0,
+          createdAt: c.createdAt.toISOString()
+        })),
+        products: products.map((p) => ({
+          id: p.id,
+          name: p.name,
+          qty: p.qty,
+          buyPriceAfn: p.buyPriceAfn,
+          sellPriceAfn: p.sellPriceAfn,
+          lowStockAt: p.lowStockAt,
+          createdAt: p.createdAt.toISOString()
+        })),
+        transactions: txs.map((tx) => ({
+          id: tx.id,
+          customerId: tx.customerId,
+          productId: tx.productId,
+          kind: tx.kind,
+          amountAfn: tx.amountAfn,
+          qty: tx.qty,
+          unitPriceAfn: tx.unitPriceAfn,
+          costAfn: tx.costAfn,
+          paymentMethod: tx.paymentMethod,
+          category: tx.category,
+          note: tx.note,
+          dueAt: tx.dueAt ? tx.dueAt.toISOString() : null,
+          createdAt: tx.createdAt.toISOString()
+        }))
+      };
+    }
+  }),
+  saveLedgerCustomer: defineAction({
+    description: "Adds a customer or supplier to the shopkeeper's own ledger, or edits one when id is given (id 0 = new).",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      id: import_zod.z.number().int().min(0).default(0),
+      kind: import_zod.z.enum(["customer", "supplier"]).default("customer"),
+      name: import_zod.z.string().trim().min(1).max(120),
+      phone: import_zod.z.string().trim().max(30).default(""),
+      note: import_zod.z.string().trim().max(500).default("")
+    }),
+    response: import_zod.z.object({ id: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      if (args.id > 0) {
+        await ownLedgerCustomer(db, args.userId, args.id);
+        await db.update(ledgerCustomers).set({
+          kind: args.kind,
+          name: args.name,
+          phone: args.phone,
+          note: args.note,
+          updatedAt: new Date
+        }).where(import_drizzle_orm2.eq(ledgerCustomers.id, args.id));
+        ctx.invalidateQueries();
+        return { id: args.id };
+      }
+      const [row] = await db.insert(ledgerCustomers).values({
+        ownerId: args.userId,
+        kind: args.kind,
+        name: args.name,
+        phone: args.phone,
+        note: args.note
+      }).returning({ id: ledgerCustomers.id });
+      if (!row)
+        throw new Error("saveLedgerCustomer failed");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    }
+  }),
+  deleteLedgerCustomer: defineAction({
+    description: "Deletes a customer/supplier from the shopkeeper's own ledger. Refused while the person still has transactions, so book history is never silently erased.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      id: import_zod.z.number().int().positive()
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await ownLedgerCustomer(db, args.userId, args.id);
+      const [tx] = await db.select({ id: ledgerTransactions.id }).from(ledgerTransactions).where(import_drizzle_orm2.eq(ledgerTransactions.customerId, args.id)).limit(1);
+      if (tx)
+        throw new Error("ledger_customer_has_transactions");
+      await db.delete(ledgerCustomers).where(import_drizzle_orm2.eq(ledgerCustomers.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  saveLedgerProduct: defineAction({
+    description: "Adds a stock product to the shopkeeper's own ledger, or edits one when id is given (id 0 = new): quantity, buy/sell price in AFN and the low-stock warning level.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      id: import_zod.z.number().int().min(0).default(0),
+      name: import_zod.z.string().trim().min(1).max(160),
+      qty: import_zod.z.number().int().min(-1e6).max(1e6).default(0),
+      buyPriceAfn: import_zod.z.number().int().min(0).max(1e8).default(0),
+      sellPriceAfn: import_zod.z.number().int().min(0).max(1e8).default(0),
+      lowStockAt: import_zod.z.number().int().min(0).max(1e6).default(5)
+    }),
+    response: import_zod.z.object({ id: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      if (args.id > 0) {
+        await ownLedgerProduct(db, args.userId, args.id);
+        await db.update(ledgerProducts).set({
+          name: args.name,
+          qty: args.qty,
+          buyPriceAfn: args.buyPriceAfn,
+          sellPriceAfn: args.sellPriceAfn,
+          lowStockAt: args.lowStockAt,
+          updatedAt: new Date
+        }).where(import_drizzle_orm2.eq(ledgerProducts.id, args.id));
+        ctx.invalidateQueries();
+        return { id: args.id };
+      }
+      const [row] = await db.insert(ledgerProducts).values({
+        ownerId: args.userId,
+        name: args.name,
+        qty: args.qty,
+        buyPriceAfn: args.buyPriceAfn,
+        sellPriceAfn: args.sellPriceAfn,
+        lowStockAt: args.lowStockAt
+      }).returning({ id: ledgerProducts.id });
+      if (!row)
+        throw new Error("saveLedgerProduct failed");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    }
+  }),
+  deleteLedgerProduct: defineAction({
+    description: "Deletes a stock product from the shopkeeper's own ledger. Past transactions keep their amounts; they just lose the product link.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      id: import_zod.z.number().int().positive()
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await ownLedgerProduct(db, args.userId, args.id);
+      await db.update(ledgerTransactions).set({ productId: null }).where(import_drizzle_orm2.eq(ledgerTransactions.productId, args.id));
+      await db.delete(ledgerProducts).where(import_drizzle_orm2.eq(ledgerProducts.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  addLedgerTransaction: defineAction({
+    description: "Records one ledger movement in the shopkeeper's own book: credit given, payment received (partial allowed), a cash or credit sale (stock goes down, cost taken from the product's buy price), an expense, or a stock in/out adjustment. Optional due date on credit for the overdue list.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      kind: import_zod.z.enum(["credit", "payment", "sale", "expense", "stock_in", "stock_out"]),
+      customerId: import_zod.z.number().int().positive().nullable().default(null),
+      productId: import_zod.z.number().int().positive().nullable().default(null),
+      amountAfn: import_zod.z.number().int().min(0).max(1e9).default(0),
+      qty: import_zod.z.number().int().min(0).max(1e6).default(0),
+      unitPriceAfn: import_zod.z.number().int().min(0).max(1e8).default(0),
+      paymentMethod: import_zod.z.enum(["cash", "credit"]).default("cash"),
+      category: import_zod.z.string().trim().max(60).default(""),
+      note: import_zod.z.string().trim().max(500).default(""),
+      dueAt: import_zod.z.string().max(40).nullable().default(null)
+    }),
+    response: import_zod.z.object({ id: import_zod.z.number(), amountAfn: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      if (args.customerId != null)
+        await ownLedgerCustomer(db, args.userId, args.customerId);
+      const product = args.productId != null ? await ownLedgerProduct(db, args.userId, args.productId) : null;
+      if ((args.kind === "credit" || args.kind === "payment") && args.customerId == null)
+        throw new Error("ledger_customer_required");
+      if (args.kind === "sale" && args.paymentMethod === "credit" && args.customerId == null)
+        throw new Error("ledger_customer_required");
+      if ((args.kind === "stock_in" || args.kind === "stock_out") && !product)
+        throw new Error("ledger_product_required");
+      let amount = args.amountAfn;
+      let cost = 0;
+      let stockDelta = 0;
+      if (args.kind === "sale") {
+        if (args.qty > 0 && args.unitPriceAfn > 0)
+          amount = args.qty * args.unitPriceAfn;
+        if (product && args.qty > 0) {
+          cost = args.qty * product.buyPriceAfn;
+          stockDelta = -args.qty;
+        }
+      } else if (args.kind === "stock_in") {
+        amount = 0;
+        stockDelta = args.qty;
+      } else if (args.kind === "stock_out") {
+        amount = 0;
+        stockDelta = -args.qty;
+      }
+      if (args.kind !== "stock_in" && args.kind !== "stock_out" && amount <= 0)
+        throw new Error("ledger_amount_required");
+      if ((args.kind === "stock_in" || args.kind === "stock_out") && args.qty <= 0)
+        throw new Error("ledger_qty_required");
+      const due = args.dueAt ? new Date(args.dueAt) : null;
+      const [row] = await db.insert(ledgerTransactions).values({
+        ownerId: args.userId,
+        customerId: args.customerId,
+        productId: args.productId,
+        kind: args.kind,
+        amountAfn: amount,
+        qty: args.qty,
+        unitPriceAfn: args.unitPriceAfn,
+        costAfn: cost,
+        paymentMethod: args.kind === "sale" ? args.paymentMethod : "cash",
+        category: args.category,
+        note: args.note,
+        dueAt: due && !Number.isNaN(due.getTime()) ? due : null
+      }).returning({ id: ledgerTransactions.id });
+      if (!row)
+        throw new Error("addLedgerTransaction failed");
+      if (product && stockDelta !== 0) {
+        await db.update(ledgerProducts).set({ qty: product.qty + stockDelta, updatedAt: new Date }).where(import_drizzle_orm2.eq(ledgerProducts.id, product.id));
+      }
+      ctx.invalidateQueries();
+      return { id: row.id, amountAfn: amount };
+    }
+  }),
+  deleteLedgerTransaction: defineAction({
+    description: "Deletes one transaction from the shopkeeper's own ledger (fixing a mistake) and reverses its stock effect.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      id: import_zod.z.number().int().positive()
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [tx] = await db.select().from(ledgerTransactions).where(import_drizzle_orm2.eq(ledgerTransactions.id, args.id));
+      if (!tx || tx.ownerId !== args.userId)
+        throw new Error("ledger_transaction_not_found");
+      if (tx.productId != null && tx.qty > 0) {
+        const reverse = tx.kind === "sale" || tx.kind === "stock_out" ? tx.qty : tx.kind === "stock_in" ? -tx.qty : 0;
+        if (reverse !== 0) {
+          const [product] = await db.select().from(ledgerProducts).where(import_drizzle_orm2.eq(ledgerProducts.id, tx.productId));
+          if (product && product.ownerId === args.userId) {
+            await db.update(ledgerProducts).set({ qty: product.qty + reverse, updatedAt: new Date }).where(import_drizzle_orm2.eq(ledgerProducts.id, product.id));
+          }
+        }
+      }
+      await db.delete(ledgerTransactions).where(import_drizzle_orm2.eq(ledgerTransactions.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
   })
 };
 
-// ../../tmp/arika-cloudflare-v34/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v35/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", { readOnly: false });
 export {
   entry_default as default
