@@ -28878,7 +28878,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 38;
+var CLIENT_VERSION = 39;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -32903,9 +32903,11 @@ var Actions = {
       userId: import_zod.z.number().int().positive(),
       query: import_zod.z.string().trim().max(120).default(""),
       trackId: import_zod.z.number().int().positive().optional(),
-      limit: import_zod.z.number().int().min(1).max(100).default(50)
+      limit: import_zod.z.number().int().min(1).max(100).default(50),
+      index: import_zod.z.number().int().min(0).max(1e5).default(0)
     }),
     response: import_zod.z.object({
+      total: import_zod.z.number(),
       tracks: import_zod.z.array(import_zod.z.object({
         id: import_zod.z.number(),
         title: import_zod.z.string(),
@@ -32916,7 +32918,7 @@ var Actions = {
       }))
     }),
     async handler(_ctx, args) {
-      const url = args.trackId ? `https://api.deezer.com/track/${args.trackId}` : `https://api.deezer.com/search?limit=${args.limit}&q=${encodeURIComponent(args.query)}`;
+      const url = args.trackId ? `https://api.deezer.com/track/${args.trackId}` : `https://api.deezer.com/search?limit=${args.limit}&index=${args.index}&q=${encodeURIComponent(args.query)}`;
       const ctl = new AbortController;
       const timer = setTimeout(() => ctl.abort(), 12000);
       try {
@@ -32940,7 +32942,10 @@ var Actions = {
             durationSec: Number(d.duration) || 30
           };
         }).filter((t) => t.id > 0 && t.title && t.preview.startsWith("https://") && /(^|\.)dzcdn\.net\//.test(new URL(t.preview).hostname + "/"));
-        return { tracks };
+        return {
+          total: args.trackId ? tracks.length : Number(json.total) || tracks.length,
+          tracks
+        };
       } finally {
         clearTimeout(timer);
       }
@@ -36009,7 +36014,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v38/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v39/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", { readOnly: false });
 export {
   entry_default as default
