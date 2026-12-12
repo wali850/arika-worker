@@ -28878,7 +28878,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 36;
+var CLIENT_VERSION = 37;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -31687,6 +31687,13 @@ var Actions = {
       if (!memberRows.some((m) => m.userId === args.userId))
         throw new Error("not a member");
       await assertNotBanned(db, args.userId);
+      const otherMembers = memberRows.filter((m) => m.userId !== args.userId);
+      if (otherMembers.length === 1) {
+        const otherId = otherMembers[0].userId;
+        const blocks = await db.select().from(userBlocks);
+        if (blocks.some((b) => b.blockerId === args.userId && b.blockedId === otherId || b.blockerId === otherId && b.blockedId === args.userId))
+          throw new Error("blocked");
+      }
       if (args.kind === "text" && !args.text)
         throw new Error("empty message");
       if (args.kind !== "text" && !args.media)
@@ -32874,6 +32881,54 @@ var Actions = {
         artist: soundTitles.get(key)?.artist ?? ""
       })).sort((a, b) => b.count - a.count).slice(0, 10);
       return { posts: trending, tags, sounds };
+    }
+  }),
+  deezerSearch: defineAction({
+    description: "Searches Deezer's free public catalog server-side (30-second previews) and returns normalized tracks as data only. Deezer sends no CORS header, so the browser cannot fetch it directly; this replaces the old JSONP script loading. With trackId set, returns that one track with a fresh preview URL.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      query: import_zod.z.string().trim().max(120).default(""),
+      trackId: import_zod.z.number().int().positive().optional()
+    }),
+    response: import_zod.z.object({
+      tracks: import_zod.z.array(import_zod.z.object({
+        id: import_zod.z.number(),
+        title: import_zod.z.string(),
+        artist: import_zod.z.string(),
+        preview: import_zod.z.string(),
+        cover: import_zod.z.string(),
+        durationSec: import_zod.z.number()
+      }))
+    }),
+    async handler(_ctx, args) {
+      const url = args.trackId ? `https://api.deezer.com/track/${args.trackId}` : `https://api.deezer.com/search?limit=15&q=${encodeURIComponent(args.query)}`;
+      const ctl = new AbortController;
+      const timer = setTimeout(() => ctl.abort(), 12000);
+      try {
+        const res = await fetch(url, {
+          signal: ctl.signal,
+          headers: { "User-Agent": "AfghanMedia/1.0" }
+        });
+        if (!res.ok)
+          throw new Error(`deezer_http_${res.status}`);
+        const json = await res.json();
+        const rawList = args.trackId ? [json] : Array.isArray(json.data) ? json.data : [];
+        const tracks = rawList.map((d) => {
+          const artist = d.artist ?? {};
+          const album = d.album ?? {};
+          return {
+            id: Number(d.id) || 0,
+            title: String(d.title ?? "").slice(0, 200),
+            artist: String(artist.name ?? "").slice(0, 200),
+            preview: String(d.preview ?? ""),
+            cover: String(album.cover_medium ?? album.cover ?? ""),
+            durationSec: Number(d.duration) || 30
+          };
+        }).filter((t) => t.id > 0 && t.title && t.preview.startsWith("https://") && /(^|\.)dzcdn\.net\//.test(new URL(t.preview).hostname + "/"));
+        return { tracks };
+      } finally {
+        clearTimeout(timer);
+      }
     }
   }),
   getSounds: defineAction({
@@ -35903,7 +35958,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v36/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v37/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", { readOnly: false });
 export {
   entry_default as default
