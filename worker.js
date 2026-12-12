@@ -28878,7 +28878,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 37;
+var CLIENT_VERSION = 38;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -29789,6 +29789,16 @@ function withCounts(seeds, counts, favs) {
 }
 var normText = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
 var PLURAL_SUFFIXES = ["ګانې", "ونه", "انې", "ان", "ې"];
+var SEARCH_CAT_VARIANTS = [
+  [/نعت|نشيد|نشید|naat|nasheed|حمد/i, ["پښتو نعت", "نعت شریف", "نعت", "pashto naat", "naat sharif", "اردو نعت", "نشيد إسلامي"]],
+  [/قرائت|تلاوت|قرآن|quran|recitation/i, ["قرآن کریم تلاوت", "قرائت", "تلاوت", "quran recitation"]],
+  [/غزل|ghazal/i, ["پښتو غزل", "غزل", "pashto ghazal", "ghazal", "غزل دری", "اردو غزل"]],
+  [/شعر|poetry|poem|دیوان|نظم/i, ["پښتو شعر", "شعر", "پښتو غزل", "pashto poetry", "pashto ghazal", "شعر دری", "اردو شعر"]],
+  [/کیسه|کیسې|نکل|داستان|قصه|story|hikayat|افسانه|کہانی/i, ["پښتو کیسه", "لنډه کیسه", "نکل", "داستان", "قصه", "pashto story", "hikayat", "اردو کہانی"]],
+  [/طنز|ټوک|لطیف|مزاح|humor|comedy|funny/i, ["پښتو طنز", "طنز", "ټوکې", "لطیفه", "مزاح", "pashto comedy", "humor", "اردو مزاح"]],
+  [/نصیحت|بیان|وعظ|موعظه|advice|bayan|درس/i, ["پښتو نصیحت", "نصیحت", "پښتو بیان", "بیان", "وعظ", "pashto bayan", "advice", "اردو بیان"]],
+  [/سندر|آهنگ|song|music|ترانه|گانا/i, ["پښتو سندره", "پښتو سندرې", "pashto song", "pashto music", "آهنگ افغانی", "اردو گانا"]]
+];
 function expandSearchTerms(query, maxTerms) {
   const phrase = query.trim().replace(/\s+/g, " ");
   if (!phrase)
@@ -29800,6 +29810,10 @@ function expandSearchTerms(query, maxTerms) {
     }
   };
   add(phrase);
+  const cat = SEARCH_CAT_VARIANTS.find(([re]) => re.test(phrase));
+  if (cat)
+    for (const v of cat[1])
+      add(v);
   const words = phrase.split(" ").filter((w) => w.length >= 2);
   for (const word of words)
     add(word);
@@ -29811,7 +29825,7 @@ function expandSearchTerms(query, maxTerms) {
       }
     }
   }
-  for (const term of [...terms.slice(1)]) {
+  for (const term of [...terms]) {
     add(term.replace(/ي/g, "ی").replace(/ك/g, "ک"));
   }
   return terms;
@@ -29822,7 +29836,7 @@ var ITUNES_HEADERS = {
   "Accept-Language": "en-US,en;q=0.9"
 };
 async function fetchItunesTracks(query, media = "music") {
-  const startUrl = media === "podcast" ? "https://itunes.apple.com/search?media=podcast&entity=podcastEpisode&limit=15&term=" + encodeURIComponent(query) : "https://itunes.apple.com/search?media=music&entity=song&limit=25&term=" + encodeURIComponent(query);
+  const startUrl = media === "podcast" ? "https://itunes.apple.com/search?media=podcast&entity=podcastEpisode&limit=50&term=" + encodeURIComponent(query) : "https://itunes.apple.com/search?media=music&entity=song&limit=50&term=" + encodeURIComponent(query);
   let lastError = "unknown error";
   for (let attempt = 0;attempt < 3; attempt++) {
     if (attempt > 0 && lastError.startsWith("HTTP 429")) {
@@ -29956,7 +29970,7 @@ function itunesToOnline(tr, media) {
   };
 }
 async function searchItunes(ctx, db, query) {
-  const terms = expandSearchTerms(query, 4);
+  const terms = expandSearchTerms(query, 6);
   const jobs = [];
   const jobMedia = [];
   for (const term of terms) {
@@ -32888,7 +32902,8 @@ var Actions = {
     request: import_zod.z.object({
       userId: import_zod.z.number().int().positive(),
       query: import_zod.z.string().trim().max(120).default(""),
-      trackId: import_zod.z.number().int().positive().optional()
+      trackId: import_zod.z.number().int().positive().optional(),
+      limit: import_zod.z.number().int().min(1).max(100).default(50)
     }),
     response: import_zod.z.object({
       tracks: import_zod.z.array(import_zod.z.object({
@@ -32901,7 +32916,7 @@ var Actions = {
       }))
     }),
     async handler(_ctx, args) {
-      const url = args.trackId ? `https://api.deezer.com/track/${args.trackId}` : `https://api.deezer.com/search?limit=15&q=${encodeURIComponent(args.query)}`;
+      const url = args.trackId ? `https://api.deezer.com/track/${args.trackId}` : `https://api.deezer.com/search?limit=${args.limit}&q=${encodeURIComponent(args.query)}`;
       const ctl = new AbortController;
       const timer = setTimeout(() => ctl.abort(), 12000);
       try {
@@ -32955,7 +32970,7 @@ var Actions = {
       let onlineAvailable = true;
       let onlineError = null;
       if (q) {
-        const words = expandSearchTerms(args.query, 5).slice(1).map(normText).filter((w) => w.length >= 2);
+        const words = expandSearchTerms(args.query, 8).slice(1).map(normText).filter((w) => w.length >= 2);
         const local = seeds.filter((s) => {
           const hay = normText(`${s.title} ${s.artist} ${s.aliases ?? ""}`);
           return hay.includes(q) || words.some((w) => hay.includes(w));
@@ -32977,11 +32992,13 @@ var Actions = {
           }
         }
         const merged = withCounts(local, counts, favs).sort((a, b) => {
-          const ea = normText(`${a.title} ${a.artist}`).includes(q) ? 1 : 0;
-          const eb = normText(`${b.title} ${b.artist}`).includes(q) ? 1 : 0;
-          return eb - ea || b.postCount - a.postCount;
+          const score = (x) => {
+            const hay = normText(`${x.title} ${x.artist}`);
+            return (hay.includes(q) ? 40 : 0) + (/پښتو|pashto|پشتو/.test(hay) ? 30 : 0);
+          };
+          return score(b) - score(a) || b.postCount - a.postCount;
         });
-        return { sounds: merged.slice(0, 60), onlineAvailable, onlineError };
+        return { sounds: merged.slice(0, 150), onlineAvailable, onlineError };
       }
       if (args.tab === "favorites") {
         const rows = await db.select().from(soundFavorites).where(import_drizzle_orm2.eq(soundFavorites.userId, args.userId)).orderBy(import_drizzle_orm2.desc(soundFavorites.id));
@@ -33119,6 +33136,40 @@ var Actions = {
             artist: t.artist,
             audioUrl: urls.audioUrl,
             artworkUrl: urls.artworkUrl,
+            durationSec: t.durationSec
+          });
+        } else if (key.startsWith("audius-")) {
+          if (!isAppleHostedUrl(t.previewUrl, "audius.co"))
+            continue;
+          items.push({
+            key,
+            title: t.title,
+            artist: t.artist,
+            audioUrl: t.previewUrl,
+            artworkUrl: t.artworkUrl && t.artworkUrl.startsWith("https://") ? t.artworkUrl : undefined,
+            durationSec: t.durationSec
+          });
+        } else if (key.startsWith("openverse-")) {
+          if (!isHttpsAudioFileUrl(t.previewUrl))
+            continue;
+          items.push({
+            key,
+            title: t.title,
+            artist: t.artist,
+            audioUrl: t.previewUrl,
+            durationSec: t.durationSec
+          });
+        } else if (key.startsWith("commons-")) {
+          if (!/^commons-\d+$/.test(key))
+            continue;
+          if (!isAppleHostedUrl(t.previewUrl, "wikimedia.org"))
+            continue;
+          items.push({
+            key,
+            title: t.title,
+            artist: t.artist,
+            audioUrl: t.previewUrl,
+            artworkUrl: t.artworkUrl && isAppleHostedUrl(t.artworkUrl, "wikimedia.org") ? t.artworkUrl : undefined,
             durationSec: t.durationSec
           });
         }
@@ -35958,7 +36009,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v37/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v38/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", { readOnly: false });
 export {
   entry_default as default
