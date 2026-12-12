@@ -27936,6 +27936,7 @@ var users = import_sqlite_core.sqliteTable("users", {
   email: import_sqlite_core.text("email").notNull().default(""),
   passwordHash: import_sqlite_core.text("password_hash"),
   googleSub: import_sqlite_core.text("google_sub"),
+  totpSecret: import_sqlite_core.text("totp_secret"),
   phone: import_sqlite_core.text("phone"),
   bio: import_sqlite_core.text("bio").notNull().default(""),
   avatarKey: import_sqlite_core.text("avatar_key"),
@@ -28015,7 +28016,7 @@ var notifications = import_sqlite_core.sqliteTable("notifications", {
   userId: import_sqlite_core.integer("user_id").notNull(),
   actorId: import_sqlite_core.integer("actor_id").notNull(),
   kind: import_sqlite_core.text("kind", {
-    enum: ["like", "comment", "reply", "follow", "friend", "mention", "live", "gift", "topup", "course"]
+    enum: ["like", "comment", "reply", "follow", "friend", "mention", "live", "gift", "topup", "course", "announcement", "message"]
   }).notNull(),
   postId: import_sqlite_core.integer("post_id"),
   liveId: import_sqlite_core.integer("live_id"),
@@ -28391,7 +28392,7 @@ var listings = import_sqlite_core.sqliteTable("listings", {
 var serviceListings = import_sqlite_core.sqliteTable("service_listings", {
   id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
   sellerId: import_sqlite_core.integer("seller_id").notNull(),
-  kind: import_sqlite_core.text("kind", { enum: ["job", "health", "hotel", "market", "ride", "crop"] }).notNull(),
+  kind: import_sqlite_core.text("kind", { enum: ["job", "health", "hotel", "market", "ride", "crop", "shop", "food", "flight", "bank", "mobilepkg", "university", "mosque", "funeral", "wedding", "farm", "craftsman", "livestock", "cargo", "taxi", "houserent", "teacher", "doctor", "hajjco", "blood", "lostfound", "sewing"] }).notNull(),
   title: import_sqlite_core.text("title").notNull(),
   description: import_sqlite_core.text("description").notNull().default(""),
   priceAfn: import_sqlite_core.integer("price_afn").notNull().default(0),
@@ -28437,6 +28438,29 @@ var ledgerTransactions = import_sqlite_core.sqliteTable("ledger_transactions", {
   category: import_sqlite_core.text("category").notNull().default(""),
   note: import_sqlite_core.text("note").notNull().default(""),
   dueAt: import_sqlite_core.integer("due_at", { mode: "timestamp_ms" }),
+  createdAt: ts("created_at")
+});
+var userReports = import_sqlite_core.sqliteTable("user_reports", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  reporterId: import_sqlite_core.integer("reporter_id").notNull(),
+  targetUserId: import_sqlite_core.integer("target_user_id"),
+  postId: import_sqlite_core.integer("post_id"),
+  reason: import_sqlite_core.text("reason").notNull().default(""),
+  status: import_sqlite_core.text("status", { enum: ["open", "resolved", "dismissed"] }).notNull().default("open"),
+  createdAt: ts("created_at"),
+  decidedAt: import_sqlite_core.integer("decided_at", { mode: "timestamp_ms" })
+});
+var userBlocks = import_sqlite_core.sqliteTable("user_blocks", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  blockerId: import_sqlite_core.integer("blocker_id").notNull(),
+  blockedId: import_sqlite_core.integer("blocked_id").notNull(),
+  createdAt: ts("created_at")
+});
+var postPollVotes = import_sqlite_core.sqliteTable("post_poll_votes", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  postId: import_sqlite_core.integer("post_id").notNull(),
+  userId: import_sqlite_core.integer("user_id").notNull(),
+  choice: import_sqlite_core.integer("choice").notNull(),
   createdAt: ts("created_at")
 });
 
@@ -28755,7 +28779,9 @@ var fxOut = import_zod.z.object({
   trimStart: import_zod.z.number(),
   trimEnd: import_zod.z.number(),
   speed: import_zod.z.number(),
-  taggedIds: import_zod.z.array(import_zod.z.number())
+  taggedIds: import_zod.z.array(import_zod.z.number()),
+  pollQ: import_zod.z.string().max(200).default(""),
+  pollOptions: import_zod.z.array(import_zod.z.string().max(80)).max(4).default([])
 });
 var EMPTY_FX = {
   filter: "none",
@@ -28772,7 +28798,9 @@ var EMPTY_FX = {
   trimStart: 0,
   trimEnd: 0,
   speed: 1,
-  taggedIds: []
+  taggedIds: [],
+  pollQ: "",
+  pollOptions: []
 };
 function parseFx(raw) {
   try {
@@ -28850,7 +28878,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 35;
+var CLIENT_VERSION = 36;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -29092,6 +29120,56 @@ async function hashAdminPassword(password, salt) {
 }
 function newSalt() {
   return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+var B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+function base32Encode(bytes) {
+  let bits = 0, value = 0, out = "";
+  for (const b of bytes) {
+    value = value << 8 | b;
+    bits += 8;
+    while (bits >= 5) {
+      out += B32[value >>> bits - 5 & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0)
+    out += B32[value << 5 - bits & 31];
+  return out;
+}
+function base32Decode(text) {
+  const clean = text.toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0, value = 0;
+  const out = [];
+  for (const c of clean) {
+    value = value << 5 | B32.indexOf(c);
+    bits += 5;
+    if (bits >= 8) {
+      out.push(value >>> bits - 8 & 255);
+      bits -= 8;
+    }
+  }
+  return new Uint8Array(out);
+}
+async function totpAt(secret, counter) {
+  const key = await crypto.subtle.importKey("raw", base32Decode(secret), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+  const msg = new DataView(new ArrayBuffer(8));
+  msg.setUint32(4, counter >>> 0);
+  msg.setUint32(0, Math.floor(counter / 4294967296));
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, msg.buffer));
+  const offset = (sig[sig.length - 1] ?? 0) & 15;
+  const code = ((sig[offset] ?? 0) & 127) << 24 | (sig[offset + 1] ?? 0) << 16 | (sig[offset + 2] ?? 0) << 8 | (sig[offset + 3] ?? 0);
+  return String(code % 1e6).padStart(6, "0");
+}
+async function verifyTotp(secret, code) {
+  const clean = code.replace(/\s/g, "");
+  if (!/^\d{6}$/.test(clean))
+    return false;
+  const counter = Math.floor(Date.now() / 30000);
+  for (const delta of [-1, 0, 1]) {
+    if (await totpAt(secret, counter + delta) === clean)
+      return true;
+  }
+  return false;
 }
 async function requireAdmin(db, userId, password) {
   const me = await resolveAdminUser(db, userId);
@@ -30125,7 +30203,7 @@ async function buildListings(ctx, db, viewerId, rows) {
 }
 var serviceListingOut = import_zod.z.object({
   id: import_zod.z.number(),
-  kind: import_zod.z.enum(["job", "health", "hotel", "market", "ride", "crop"]),
+  kind: import_zod.z.enum(["job", "health", "hotel", "market", "ride", "crop", "shop", "food", "flight", "bank", "mobilepkg", "university", "mosque", "funeral", "wedding", "farm", "craftsman", "livestock", "cargo", "taxi", "houserent", "teacher", "doctor", "hajjco", "blood", "lostfound", "sewing"]),
   title: import_zod.z.string(),
   description: import_zod.z.string(),
   priceAfn: import_zod.z.number(),
@@ -30364,7 +30442,8 @@ var Actions = {
     description: "Signs in with email + password. Stage flow: no_account ONLY when no account uses the email; enter_password when the account has a real password but none was supplied yet; set_password when a legacy account has no usable password yet — password_hash NULL, empty, or malformed all count as no password (the password supplied on the follow-up call becomes its password and signs in); google_only when the account is Google-linked and has no password yet, so nobody can claim it by typing a password for its email — sign in with Google first, then set a password in the profile; signed_in with the user on success. Never throws: failures return in the error field as a stage code (wrong_password, password_too_short, sign_in_failed:<stage>) so the welcome screen always shows the real reason instead of a generic save error.",
     request: import_zod.z.object({
       email: emailIn,
-      password: import_zod.z.string().max(100).default("")
+      password: import_zod.z.string().max(100).default(""),
+      totpCode: import_zod.z.string().trim().max(10).default("")
     }),
     response: import_zod.z.object({
       stage: import_zod.z.enum([
@@ -30373,6 +30452,7 @@ var Actions = {
         "enter_password",
         "set_password",
         "google_only",
+        "enter_totp",
         "error"
       ]),
       user: userOut.nullable(),
@@ -30431,6 +30511,17 @@ var Actions = {
             googleLinked,
             error: "wrong_password"
           };
+        }
+        if (found.totpSecret) {
+          stage = "verify_totp";
+          if (!args.totpCode || !await verifyTotp(found.totpSecret, args.totpCode)) {
+            return {
+              stage: "enter_totp",
+              user: null,
+              googleLinked,
+              error: args.totpCode ? "wrong_totp" : null
+            };
+          }
         }
         stage = "user_out";
         return {
@@ -30790,6 +30881,12 @@ var Actions = {
         rows = all.filter((p) => p.groupId == null && p.pageId == null);
         const circle = await circleIds(db, args.userId);
         rows = rows.filter((p) => canSeePost(p, args.userId, circle));
+        try {
+          const blocks = await db.select().from(userBlocks).where(import_drizzle_orm2.eq(userBlocks.blockerId, args.userId));
+          const blocked = new Set(blocks.map((b) => b.blockedId));
+          if (blocked.size)
+            rows = rows.filter((p) => !blocked.has(p.authorId));
+        } catch {}
         if (args.followingOnly) {
           rows = rows.filter((p) => circle.has(p.authorId));
         }
@@ -30823,7 +30920,8 @@ var Actions = {
     async handler(ctx, args) {
       const db = ctx.db();
       await assertNotBanned(db, args.userId);
-      if (!args.text && !args.image && !args.video)
+      const hasPoll = Boolean(args.fx?.pollQ?.trim()) && (args.fx?.pollOptions?.filter((o) => o.trim()).length ?? 0) >= 2;
+      if (!args.text && !args.image && !args.video && !hasPoll)
         throw new Error("empty post");
       if (args.video && !args.video.mimeType.startsWith("video/")) {
         throw new Error("video_required");
@@ -30841,6 +30939,12 @@ var Actions = {
       fx.soundTitle = fx.soundTitle.slice(0, 200);
       fx.soundArtist = fx.soundArtist.slice(0, 200);
       const clampVolume = (v) => Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 100;
+      fx.pollQ = fx.pollQ.trim().slice(0, 200);
+      fx.pollOptions = fx.pollOptions.map((o) => o.trim().slice(0, 80)).filter(Boolean).slice(0, 4);
+      if (!fx.pollQ || fx.pollOptions.length < 2) {
+        fx.pollQ = "";
+        fx.pollOptions = [];
+      }
       fx.originalVolume = clampVolume(fx.originalVolume);
       fx.soundVolume = clampVolume(fx.soundVolume);
       const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(fx.soundUrl)?.[1]?.toLowerCase();
@@ -31039,7 +31143,7 @@ var Actions = {
       unread: import_zod.z.number(),
       items: import_zod.z.array(import_zod.z.object({
         id: import_zod.z.number(),
-        kind: import_zod.z.enum(["like", "comment", "reply", "follow", "friend", "mention", "live", "gift", "topup", "course"]),
+        kind: import_zod.z.enum(["like", "comment", "reply", "follow", "friend", "mention", "live", "gift", "topup", "course", "announcement", "message"]),
         actor: userOut,
         postId: import_zod.z.number().nullable(),
         liveId: import_zod.z.number().nullable(),
@@ -31521,6 +31625,17 @@ var Actions = {
       const memberRows = await db.select().from(conversationMembers).where(import_drizzle_orm2.eq(conversationMembers.conversationId, args.conversationId));
       if (!memberRows.some((m) => m.userId === args.userId))
         throw new Error("not a member");
+      try {
+        const others = memberRows.filter((m) => m.userId !== args.userId).map((m) => m.userId);
+        if (others.length === 1) {
+          const blocks = await db.select().from(userBlocks);
+          if (blocks.some((b) => b.blockerId === args.userId && b.blockedId === others[0] || b.blockerId === others[0] && b.blockedId === args.userId))
+            throw new Error("blocked");
+        }
+      } catch (e) {
+        if (e instanceof Error && e.message === "blocked")
+          throw e;
+      }
       await db.update(conversationMembers).set({ lastReadAt: new Date }).where(import_drizzle_orm2.and(import_drizzle_orm2.eq(conversationMembers.conversationId, args.conversationId), import_drizzle_orm2.eq(conversationMembers.userId, args.userId)));
       const users2 = await loadUsers(db);
       const outs = await userOutMap(ctx, users2);
@@ -31595,6 +31710,10 @@ var Actions = {
       }).returning({ id: messages.id });
       if (!row)
         throw new Error("sendMessage failed");
+      for (const m of memberRows) {
+        if (m.userId !== args.userId)
+          await notify(db, { userId: m.userId, actorId: args.userId, kind: "message", text: args.text || args.kind });
+      }
       ctx.invalidateQueries();
       return { id: row.id };
     }
@@ -35060,10 +35179,11 @@ var Actions = {
     description: "Lists user-posted Services board entries (jobs, health directory, hotels, marketplace, ride offers, crop prices), newest first, filterable by city/search/own.",
     request: import_zod.z.object({
       userId: import_zod.z.number().int().positive(),
-      kind: import_zod.z.enum(["job", "health", "hotel", "market", "ride", "crop"]),
+      kind: import_zod.z.enum(["job", "health", "hotel", "market", "ride", "crop", "shop", "food", "flight", "bank", "mobilepkg", "university", "mosque", "funeral", "wedding", "farm", "craftsman", "livestock", "cargo", "taxi", "houserent", "teacher", "doctor", "hajjco", "blood", "lostfound", "sewing"]),
       city: import_zod.z.string().trim().max(60).default(""),
       search: import_zod.z.string().trim().max(100).default(""),
-      mineOnly: import_zod.z.boolean().default(false)
+      mineOnly: import_zod.z.boolean().default(false),
+      sellerId: import_zod.z.number().int().positive().optional()
     }),
     response: import_zod.z.object({ listings: import_zod.z.array(serviceListingOut) }),
     async handler(ctx, args) {
@@ -35071,6 +35191,8 @@ var Actions = {
       let rows = await db.select().from(serviceListings).where(import_drizzle_orm2.eq(serviceListings.kind, args.kind)).orderBy(import_drizzle_orm2.desc(serviceListings.id)).limit(100);
       if (args.mineOnly)
         rows = rows.filter((r) => r.sellerId === args.userId);
+      if (args.sellerId)
+        rows = rows.filter((r) => r.sellerId === args.sellerId);
       const city = args.city.toLowerCase();
       if (city)
         rows = rows.filter((r) => r.city.toLowerCase().includes(city));
@@ -35084,7 +35206,7 @@ var Actions = {
     description: "Posts a Services board entry (job, health, hotel, marketplace, ride or crop price) with up to four photos.",
     request: import_zod.z.object({
       userId: import_zod.z.number().int().positive(),
-      kind: import_zod.z.enum(["job", "health", "hotel", "market", "ride", "crop"]),
+      kind: import_zod.z.enum(["job", "health", "hotel", "market", "ride", "crop", "shop", "food", "flight", "bank", "mobilepkg", "university", "mosque", "funeral", "wedding", "farm", "craftsman", "livestock", "cargo", "taxi", "houserent", "teacher", "doctor", "hajjco", "blood", "lostfound", "sewing"]),
       title: import_zod.z.string().trim().min(1).max(200),
       description: import_zod.z.string().trim().max(3000).default(""),
       priceAfn: import_zod.z.number().int().min(0).max(1e8).default(0),
@@ -35412,10 +35534,376 @@ var Actions = {
       ctx.invalidateQueries();
       return { ok: true };
     }
+  }),
+  reportContent: defineAction({
+    description: "Reports a post or a user to the Admin moderation queue.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      postId: import_zod.z.number().int().positive().optional(),
+      targetUserId: import_zod.z.number().int().positive().optional(),
+      reason: import_zod.z.string().trim().min(1).max(500)
+    }),
+    response: import_zod.z.object({ id: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      let targetUserId = args.targetUserId ?? null;
+      if (args.postId) {
+        const [post] = await db.select().from(posts).where(import_drizzle_orm2.eq(posts.id, args.postId));
+        if (!post)
+          throw new Error("post_not_found");
+        targetUserId = post.authorId;
+      }
+      if (!targetUserId)
+        throw new Error("nothing_to_report");
+      const [row] = await db.insert(userReports).values({
+        reporterId: args.userId,
+        targetUserId,
+        postId: args.postId ?? null,
+        reason: args.reason
+      }).returning({ id: userReports.id });
+      if (!row)
+        throw new Error("reportContent failed");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    }
+  }),
+  adminGetReports: defineAction({
+    description: "Admin moderation queue: open user reports with reporter and target names.",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive(), password: import_zod.z.string().max(200) }),
+    response: import_zod.z.object({
+      reports: import_zod.z.array(import_zod.z.object({
+        id: import_zod.z.number(),
+        reporterName: import_zod.z.string(),
+        targetName: import_zod.z.string(),
+        targetUserId: import_zod.z.number().nullable(),
+        postId: import_zod.z.number().nullable(),
+        postText: import_zod.z.string(),
+        reason: import_zod.z.string(),
+        status: import_zod.z.string(),
+        createdAt: import_zod.z.string()
+      }))
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await requireAdmin(db, args.userId, args.password);
+      const rows = await db.select().from(userReports).orderBy(import_drizzle_orm2.desc(userReports.id)).limit(100);
+      const users2 = await loadUsers(db);
+      const reports = [];
+      for (const r of rows) {
+        let postText = "";
+        if (r.postId) {
+          const [post] = await db.select().from(posts).where(import_drizzle_orm2.eq(posts.id, r.postId));
+          postText = post?.text ?? "(deleted post)";
+        }
+        reports.push({
+          id: r.id,
+          reporterName: users2.get(r.reporterId)?.name ?? "?",
+          targetName: r.targetUserId ? users2.get(r.targetUserId)?.name ?? "?" : "?",
+          targetUserId: r.targetUserId,
+          postId: r.postId,
+          postText,
+          reason: r.reason,
+          status: r.status,
+          createdAt: r.createdAt.toISOString()
+        });
+      }
+      return { reports };
+    }
+  }),
+  adminDecideReport: defineAction({
+    description: "Admin resolves or dismisses a report; optionally deletes the reported post or bans the reported user.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      password: import_zod.z.string().max(200),
+      reportId: import_zod.z.number().int().positive(),
+      decision: import_zod.z.enum(["resolved", "dismissed"]),
+      deletePost: import_zod.z.boolean().default(false),
+      banUser: import_zod.z.boolean().default(false)
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await requireAdmin(db, args.userId, args.password);
+      const [report] = await db.select().from(userReports).where(import_drizzle_orm2.eq(userReports.id, args.reportId));
+      if (!report)
+        throw new Error("report_not_found");
+      if (args.deletePost && report.postId) {
+        await db.delete(posts).where(import_drizzle_orm2.eq(posts.id, report.postId));
+      }
+      if (args.banUser && report.targetUserId) {
+        await db.update(users).set({ banned: true }).where(import_drizzle_orm2.eq(users.id, report.targetUserId));
+      }
+      await db.update(userReports).set({ status: args.decision, decidedAt: new Date }).where(import_drizzle_orm2.eq(userReports.id, args.reportId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  toggleBlock: defineAction({
+    description: "Blocks or unblocks another user; blocked posts leave the feed and chat messages between the two are refused.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      targetId: import_zod.z.number().int().positive()
+    }),
+    response: import_zod.z.object({ blocked: import_zod.z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      if (args.targetId === args.userId)
+        throw new Error("cannot_block_self");
+      const rows = await db.select().from(userBlocks).where(import_drizzle_orm2.eq(userBlocks.blockerId, args.userId));
+      const existing = rows.find((b) => b.blockedId === args.targetId);
+      if (existing) {
+        await db.delete(userBlocks).where(import_drizzle_orm2.eq(userBlocks.id, existing.id));
+        ctx.invalidateQueries();
+        return { blocked: false };
+      }
+      await db.insert(userBlocks).values({ blockerId: args.userId, blockedId: args.targetId });
+      ctx.invalidateQueries();
+      return { blocked: true };
+    }
+  }),
+  getBlocked: defineAction({
+    description: "Lists the users the viewer has blocked.",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
+    response: import_zod.z.object({ users: import_zod.z.array(userOut) }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const rows = await db.select().from(userBlocks).where(import_drizzle_orm2.eq(userBlocks.blockerId, args.userId));
+      const users2 = await loadUsers(db);
+      const out = [];
+      for (const b of rows) {
+        const u = users2.get(b.blockedId);
+        if (u)
+          out.push(await toUserOut(ctx, u));
+      }
+      return { users: out };
+    }
+  }),
+  votePoll: defineAction({
+    description: "Votes (or changes the vote) on a poll post and returns the current counts.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      postId: import_zod.z.number().int().positive(),
+      choice: import_zod.z.number().int().min(0).max(3)
+    }),
+    response: import_zod.z.object({ counts: import_zod.z.array(import_zod.z.number()), myChoice: import_zod.z.number().nullable() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const [post] = await db.select().from(posts).where(import_drizzle_orm2.eq(posts.id, args.postId));
+      if (!post)
+        throw new Error("post_not_found");
+      const fx = parseFx(post.fx);
+      if (!fx.pollQ || args.choice >= fx.pollOptions.length)
+        throw new Error("not_a_poll");
+      const votes = await db.select().from(postPollVotes).where(import_drizzle_orm2.eq(postPollVotes.postId, args.postId));
+      const mine = votes.find((v) => v.userId === args.userId);
+      if (mine) {
+        await db.update(postPollVotes).set({ choice: args.choice }).where(import_drizzle_orm2.eq(postPollVotes.id, mine.id));
+      } else {
+        await db.insert(postPollVotes).values({ postId: args.postId, userId: args.userId, choice: args.choice });
+      }
+      const after = await db.select().from(postPollVotes).where(import_drizzle_orm2.eq(postPollVotes.postId, args.postId));
+      const counts = fx.pollOptions.map((_, i) => after.filter((v) => v.choice === i).length);
+      ctx.invalidateQueries();
+      return { counts, myChoice: args.choice };
+    }
+  }),
+  getPollVotes: defineAction({
+    description: "Returns vote counts and the viewer's own choice for one poll post.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      postId: import_zod.z.number().int().positive()
+    }),
+    response: import_zod.z.object({ counts: import_zod.z.array(import_zod.z.number()), myChoice: import_zod.z.number().nullable() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [post] = await db.select().from(posts).where(import_drizzle_orm2.eq(posts.id, args.postId));
+      if (!post)
+        return { counts: [], myChoice: null };
+      const fx = parseFx(post.fx);
+      const votes = await db.select().from(postPollVotes).where(import_drizzle_orm2.eq(postPollVotes.postId, args.postId));
+      return {
+        counts: fx.pollOptions.map((_, i) => votes.filter((v) => v.choice === i).length),
+        myChoice: votes.find((v) => v.userId === args.userId)?.choice ?? null
+      };
+    }
+  }),
+  getMyStats: defineAction({
+    description: "The viewer's own statistics: posts, likes and comments received, followers, following, friends, articles and listings.",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
+    response: import_zod.z.object({
+      posts: import_zod.z.number(),
+      likesReceived: import_zod.z.number(),
+      commentsReceived: import_zod.z.number(),
+      followers: import_zod.z.number(),
+      following: import_zod.z.number(),
+      friends: import_zod.z.number(),
+      articles: import_zod.z.number(),
+      listings: import_zod.z.number(),
+      topPost: import_zod.z.object({ id: import_zod.z.number(), text: import_zod.z.string(), likes: import_zod.z.number() }).nullable()
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const myPosts = await db.select().from(posts).where(import_drizzle_orm2.eq(posts.authorId, args.userId));
+      const myIds = new Set(myPosts.map((p) => p.id));
+      const allLikes = await db.select().from(likes);
+      const myLikes = allLikes.filter((l) => myIds.has(l.postId));
+      const allComments = await db.select().from(comments);
+      const follows2 = await db.select().from(follows);
+      const friendships2 = await db.select().from(friendships);
+      const articles2 = await db.select().from(articles).where(import_drizzle_orm2.eq(articles.authorId, args.userId));
+      const listings2 = await db.select().from(serviceListings).where(import_drizzle_orm2.eq(serviceListings.sellerId, args.userId));
+      let topPost = null;
+      for (const p of myPosts) {
+        const likes2 = myLikes.filter((l) => l.postId === p.id).length;
+        if (!topPost || likes2 > topPost.likes)
+          topPost = { id: p.id, text: p.text.slice(0, 120), likes: likes2 };
+      }
+      return {
+        posts: myPosts.length,
+        likesReceived: myLikes.length,
+        commentsReceived: allComments.filter((c) => myIds.has(c.postId)).length,
+        followers: follows2.filter((f) => f.followeeId === args.userId).length,
+        following: follows2.filter((f) => f.followerId === args.userId).length,
+        friends: friendships2.filter((f) => f.status === "accepted" && (f.requesterId === args.userId || f.addresseeId === args.userId)).length,
+        articles: articles2.length,
+        listings: listings2.length,
+        topPost
+      };
+    }
+  }),
+  getTopCreators: defineAction({
+    description: "Top creators of the last 7 days by likes received on their posts (no rewards, just a list).",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
+    response: import_zod.z.object({
+      creators: import_zod.z.array(import_zod.z.object({ user: userOut, likes: import_zod.z.number(), posts: import_zod.z.number() }))
+    }),
+    async handler(ctx, _args) {
+      const db = ctx.db();
+      const since = Date.now() - 7 * 24 * 3600 * 1000;
+      const posts2 = (await db.select().from(posts)).filter((p) => p.createdAt.getTime() >= since);
+      const postAuthor = new Map(posts2.map((p) => [p.id, p.authorId]));
+      const likes2 = await db.select().from(likes);
+      const byAuthor = new Map;
+      for (const p of posts2) {
+        const e = byAuthor.get(p.authorId) ?? { likes: 0, posts: 0 };
+        e.posts += 1;
+        byAuthor.set(p.authorId, e);
+      }
+      for (const l of likes2) {
+        const author = postAuthor.get(l.postId);
+        if (author == null || l.userId === author)
+          continue;
+        const e = byAuthor.get(author);
+        if (e)
+          e.likes += 1;
+      }
+      const users2 = await loadUsers(db);
+      const ranked = [...byAuthor.entries()].filter(([id]) => users2.has(id) && !users2.get(id)?.banned).sort((a, b) => b[1].likes - a[1].likes || b[1].posts - a[1].posts).slice(0, 10);
+      const creators = [];
+      for (const [id, e] of ranked) {
+        const u = users2.get(id);
+        if (u)
+          creators.push({ user: await toUserOut(ctx, u), likes: e.likes, posts: e.posts });
+      }
+      return { creators };
+    }
+  }),
+  adminSendAnnouncement: defineAction({
+    description: "Admin sends an announcement notification to every user.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      password: import_zod.z.string().max(200),
+      text: import_zod.z.string().trim().min(1).max(500)
+    }),
+    response: import_zod.z.object({ sent: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const me = await requireAdmin(db, args.userId, args.password);
+      const users2 = await db.select().from(users);
+      let sent = 0;
+      for (const u of users2) {
+        if (u.id === me.id || u.banned)
+          continue;
+        await db.insert(notifications).values({
+          userId: u.id,
+          actorId: me.id,
+          kind: "announcement",
+          text: args.text.slice(0, 200)
+        });
+        sent += 1;
+      }
+      ctx.invalidateQueries();
+      return { sent };
+    }
+  }),
+  getTotpStatus: defineAction({
+    description: "Whether two-factor authentication (TOTP) is enabled on the viewer's account.",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
+    response: import_zod.z.object({ enabled: import_zod.z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [me] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, args.userId));
+      return { enabled: Boolean(me?.totpSecret) };
+    }
+  }),
+  setupTotp: defineAction({
+    description: "Starts TOTP setup: returns a fresh secret + otpauth URL; it only activates after confirmTotp with a valid code.",
+    request: import_zod.z.object({ userId: import_zod.z.number().int().positive() }),
+    response: import_zod.z.object({ secret: import_zod.z.string(), otpauthUrl: import_zod.z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const [me] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, args.userId));
+      if (!me)
+        throw new Error("user_not_found");
+      const secret = base32Encode(crypto.getRandomValues(new Uint8Array(20)));
+      const label = encodeURIComponent(`Afghan Media:${me.email || me.username}`);
+      return { secret, otpauthUrl: `otpauth://totp/${label}?secret=${secret}&issuer=Afghan%20Media&digits=6&period=30` };
+    }
+  }),
+  confirmTotp: defineAction({
+    description: "Activates TOTP after the user proves the authenticator app produces a valid code for the new secret.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      secret: import_zod.z.string().trim().min(16).max(64),
+      code: import_zod.z.string().trim().min(6).max(10)
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      if (!await verifyTotp(args.secret, args.code))
+        throw new Error("wrong_totp");
+      await db.update(users).set({ totpSecret: args.secret.toUpperCase() }).where(import_drizzle_orm2.eq(users.id, args.userId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  disableTotp: defineAction({
+    description: "Disables TOTP after verifying a current code.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      code: import_zod.z.string().trim().min(6).max(10)
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [me] = await db.select().from(users).where(import_drizzle_orm2.eq(users.id, args.userId));
+      if (!me?.totpSecret)
+        return { ok: true };
+      if (!await verifyTotp(me.totpSecret, args.code))
+        throw new Error("wrong_totp");
+      await db.update(users).set({ totpSecret: null }).where(import_drizzle_orm2.eq(users.id, args.userId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
   })
 };
 
-// ../../tmp/arika-cloudflare-v35/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v36/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", { readOnly: false });
 export {
   entry_default as default
