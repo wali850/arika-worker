@@ -28388,6 +28388,18 @@ var listings = import_sqlite_core.sqliteTable("listings", {
   photoKeys: import_sqlite_core.text("photo_keys").notNull().default("[]"),
   createdAt: ts("created_at")
 });
+var serviceListings = import_sqlite_core.sqliteTable("service_listings", {
+  id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
+  sellerId: import_sqlite_core.integer("seller_id").notNull(),
+  kind: import_sqlite_core.text("kind", { enum: ["job", "health", "hotel", "market", "ride", "crop"] }).notNull(),
+  title: import_sqlite_core.text("title").notNull(),
+  description: import_sqlite_core.text("description").notNull().default(""),
+  priceAfn: import_sqlite_core.integer("price_afn").notNull().default(0),
+  city: import_sqlite_core.text("city").notNull().default(""),
+  phone: import_sqlite_core.text("phone").notNull().default(""),
+  photoKeys: import_sqlite_core.text("photo_keys").notNull().default("[]"),
+  createdAt: ts("created_at")
+});
 
 // workspace/ts-spaces/facebook-whatsapp-app/server/src/googleAuth.ts
 var GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
@@ -28799,7 +28811,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 32;
+var CLIENT_VERSION = 33;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -30047,6 +30059,53 @@ async function buildListings(ctx, db, viewerId, rows) {
       if (Array.isArray(parsed)) {
         keys = parsed.filter((k) => typeof k === "string").slice(0, 6);
       }
+    } catch {
+      keys = [];
+    }
+    const urls = [];
+    for (const k of keys) {
+      const u = await mediaUrl(ctx, k);
+      if (u)
+        urls.push(u);
+    }
+    out.push({
+      id: r.id,
+      kind: r.kind,
+      title: r.title,
+      description: r.description,
+      priceAfn: r.priceAfn,
+      city: r.city,
+      phone: r.phone,
+      photoUrls: urls,
+      seller: await authorOutFor(ctx, users2, r.sellerId),
+      mine: r.sellerId === viewerId,
+      createdAt: r.createdAt.toISOString()
+    });
+  }
+  return out;
+}
+var serviceListingOut = import_zod.z.object({
+  id: import_zod.z.number(),
+  kind: import_zod.z.enum(["job", "health", "hotel", "market", "ride", "crop"]),
+  title: import_zod.z.string(),
+  description: import_zod.z.string(),
+  priceAfn: import_zod.z.number(),
+  city: import_zod.z.string(),
+  phone: import_zod.z.string(),
+  photoUrls: import_zod.z.array(import_zod.z.string()),
+  seller: authorOut,
+  mine: import_zod.z.boolean(),
+  createdAt: import_zod.z.string()
+});
+async function buildServiceListings(ctx, db, viewerId, rows) {
+  const users2 = await loadUsers(db);
+  const out = [];
+  for (const r of rows) {
+    let keys = [];
+    try {
+      const parsed = JSON.parse(r.photoKeys);
+      if (Array.isArray(parsed))
+        keys = parsed.filter((k) => typeof k === "string").slice(0, 4);
     } catch {
       keys = [];
     }
@@ -34912,10 +34971,92 @@ var Actions = {
       ctx.invalidateQueries();
       return { ok: true };
     }
+  }),
+  getServiceListings: defineAction({
+    description: "Lists user-posted Services board entries (jobs, health directory, hotels, marketplace, ride offers, crop prices), newest first, filterable by city/search/own.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      kind: import_zod.z.enum(["job", "health", "hotel", "market", "ride", "crop"]),
+      city: import_zod.z.string().trim().max(60).default(""),
+      search: import_zod.z.string().trim().max(100).default(""),
+      mineOnly: import_zod.z.boolean().default(false)
+    }),
+    response: import_zod.z.object({ listings: import_zod.z.array(serviceListingOut) }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      let rows = await db.select().from(serviceListings).where(import_drizzle_orm2.eq(serviceListings.kind, args.kind)).orderBy(import_drizzle_orm2.desc(serviceListings.id)).limit(100);
+      if (args.mineOnly)
+        rows = rows.filter((r) => r.sellerId === args.userId);
+      const city = args.city.toLowerCase();
+      if (city)
+        rows = rows.filter((r) => r.city.toLowerCase().includes(city));
+      const q = args.search.toLowerCase();
+      if (q)
+        rows = rows.filter((r) => r.title.toLowerCase().includes(q) || r.description.toLowerCase().includes(q) || r.city.toLowerCase().includes(q));
+      return { listings: await buildServiceListings(ctx, db, args.userId, rows.slice(0, 60)) };
+    }
+  }),
+  createServiceListing: defineAction({
+    description: "Posts a Services board entry (job, health, hotel, marketplace, ride or crop price) with up to four photos.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      kind: import_zod.z.enum(["job", "health", "hotel", "market", "ride", "crop"]),
+      title: import_zod.z.string().trim().min(1).max(200),
+      description: import_zod.z.string().trim().max(3000).default(""),
+      priceAfn: import_zod.z.number().int().min(0).max(1e8).default(0),
+      city: import_zod.z.string().trim().max(60).default(""),
+      phone: import_zod.z.string().trim().max(20).default(""),
+      photos: import_zod.z.array(import_zod.z.object({
+        dataBase64: import_zod.z.string().min(1).max(24000000),
+        mimeType: import_zod.z.string().min(1).max(120)
+      })).max(4).default([])
+    }),
+    response: import_zod.z.object({ id: import_zod.z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await assertNotBanned(db, args.userId);
+      const keys = [];
+      for (const photo of args.photos) {
+        const key = await storeMedia(ctx, photo);
+        if (key)
+          keys.push(key);
+      }
+      const [row] = await db.insert(serviceListings).values({
+        sellerId: args.userId,
+        kind: args.kind,
+        title: args.title,
+        description: args.description,
+        priceAfn: args.priceAfn,
+        city: args.city,
+        phone: args.phone,
+        photoKeys: JSON.stringify(keys)
+      }).returning({ id: serviceListings.id });
+      if (!row)
+        throw new Error("createServiceListing failed");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    }
+  }),
+  deleteServiceListing: defineAction({
+    description: "Deletes the viewer's own Services board entry.",
+    request: import_zod.z.object({
+      userId: import_zod.z.number().int().positive(),
+      listingId: import_zod.z.number().int().positive()
+    }),
+    response: okOut,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const [row] = await db.select().from(serviceListings).where(import_drizzle_orm2.eq(serviceListings.id, args.listingId));
+      if (!row || row.sellerId !== args.userId)
+        throw new Error("listing not found");
+      await db.delete(serviceListings).where(import_drizzle_orm2.eq(serviceListings.id, args.listingId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
   })
 };
 
-// ../../tmp/arika-cloudflare-v32/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v33/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", { readOnly: false });
 export {
   entry_default as default
