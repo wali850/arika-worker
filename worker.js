@@ -28088,7 +28088,7 @@ var messages = import_sqlite_core.sqliteTable("messages", {
   id: import_sqlite_core.integer("id").primaryKey({ autoIncrement: true }),
   conversationId: import_sqlite_core.integer("conversation_id").notNull(),
   senderId: import_sqlite_core.integer("sender_id").notNull(),
-  kind: import_sqlite_core.text("kind", { enum: ["text", "image", "audio"] }).notNull().default("text"),
+  kind: import_sqlite_core.text("kind", { enum: ["text", "image", "audio", "video"] }).notNull().default("text"),
   text: import_sqlite_core.text("text").notNull().default(""),
   mediaKey: import_sqlite_core.text("media_key"),
   createdAt: ts("created_at")
@@ -28753,7 +28753,8 @@ var postCore = import_zod.z.object({
     id: import_zod.z.number(),
     authorName: import_zod.z.string(),
     authorUsername: import_zod.z.string(),
-    videoUrl: import_zod.z.string().nullable()
+    videoUrl: import_zod.z.string().nullable(),
+    coverUrl: import_zod.z.string().nullable()
   }).nullable(),
   groupId: import_zod.z.number().nullable(),
   pageId: import_zod.z.number().nullable(),
@@ -28798,7 +28799,7 @@ async function userOutMap(ctx, users2) {
   return new Map(entries);
 }
 var ADMIN_EMAIL = "essa.mohammad.shahin@gmail.com";
-var CLIENT_VERSION = 29;
+var CLIENT_VERSION = 30;
 var HESABPAY_NUMBER = "0707680236";
 var DEFAULT_VERIFY_PRICE_AFN = 500;
 var DEFAULT_BOOST_PRICE_PER_DAY_AFN = 200;
@@ -29487,7 +29488,8 @@ async function buildPosts(ctx, db, viewerId, rows) {
         id: duetRow.id,
         authorName: duetAuthor?.name ?? "?",
         authorUsername: duetAuthor?.username ?? "",
-        videoUrl: await mediaUrl(ctx, duetRow.videoKey)
+        videoUrl: await mediaUrl(ctx, duetRow.videoKey),
+        coverUrl: await mediaUrl(ctx, duetRow.coverKey)
       } : null,
       groupId: row.groupId,
       pageId: row.pageId,
@@ -31237,7 +31239,7 @@ var Actions = {
         title: import_zod.z.string().nullable(),
         members: import_zod.z.array(userOut),
         lastMessage: import_zod.z.object({
-          kind: import_zod.z.enum(["text", "image", "audio"]),
+          kind: import_zod.z.enum(["text", "image", "audio", "video"]),
           text: import_zod.z.string(),
           senderId: import_zod.z.number(),
           senderName: import_zod.z.string(),
@@ -31361,7 +31363,7 @@ var Actions = {
         senderId: import_zod.z.number(),
         senderName: import_zod.z.string(),
         senderColor: import_zod.z.string(),
-        kind: import_zod.z.enum(["text", "image", "audio"]),
+        kind: import_zod.z.enum(["text", "image", "audio", "video"]),
         text: import_zod.z.string(),
         mediaUrl: import_zod.z.string().nullable(),
         mediaContentType: import_zod.z.string().nullable(),
@@ -31412,13 +31414,13 @@ var Actions = {
     }
   }),
   sendMessage: defineAction({
-    description: "Sends a text, photo or voice message into a chat the viewer belongs to.",
+    description: "Sends a text, photo, video or voice message into a chat the viewer belongs to.",
     request: import_zod.z.object({
       userId: import_zod.z.number().int().positive(),
       conversationId: import_zod.z.number().int().positive(),
-      kind: import_zod.z.enum(["text", "image", "audio"]),
+      kind: import_zod.z.enum(["text", "image", "audio", "video"]),
       text: import_zod.z.string().trim().max(4000).default(""),
-      media: mediaIn
+      media: videoMediaIn
     }),
     response: import_zod.z.object({ id: import_zod.z.number() }),
     async handler(ctx, args) {
@@ -31436,6 +31438,9 @@ var Actions = {
       }
       if (args.kind === "audio" && !args.media?.mimeType.startsWith("audio/")) {
         throw new Error("audio_required");
+      }
+      if (args.kind === "video" && !args.media?.mimeType.startsWith("video/")) {
+        throw new Error("video_required");
       }
       const mediaKey = await storeMedia(ctx, args.media);
       const [row] = await db.insert(messages).values({
@@ -34910,7 +34915,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v29/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v30/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", {});
 export {
   entry_default as default
