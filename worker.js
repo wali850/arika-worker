@@ -36014,7 +36014,7 @@ var Actions = {
   })
 };
 
-// ../../tmp/arika-cloudflare-v41/.entry/entry.ts
+// ../../tmp/arika-cloudflare-v42/.entry/entry.ts
 var entry_default = createWorker(Actions, "facebook-whatsapp-app", { readOnly: false });
 export {
   entry_default as default
