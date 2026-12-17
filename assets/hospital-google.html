@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="ps" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ده ګوګل له لارې ننوځه — روغتون سیستم</title>
+<style>body{font-family:system-ui,sans-serif;background:linear-gradient(180deg,#eff6ff,#fff);margin:0;padding:24px;text-align:center;color:#0a4d68}
+.card{max-width:420px;margin:40px auto;background:#fff;border:3px solid #4285f4;border-radius:18px;padding:28px 20px;box-shadow:0 8px 30px rgba(0,0,0,.12)}
+h2{margin:0 0 8px}.small{color:#64748b;font-size:14px}#gBtn{display:flex;justify-content:center;margin:18px 0}</style>
+<script src="https://accounts.google.com/gsi/client" async defer></script></head>
+<body><div class="card"><h2>🏥 روغتون سیستم</h2>
+<p class="small">ده ګوګل له لارې ننوځه — نوی روغتون او اډمین جوړېږي، یا خپل روغتون ته ننوځې.</p>
+<div id="gBtn"></div><p class="small" id="msg">بارېږي…</p></div>
+<script>
+// Same Google sign-in method as Afghan Media: Google Identity Services,
+// same Client ID, initialize + renderButton, credential sent to server.
+var CLIENT_ID="971686959640-pm94f66vb4fm1lr7avpl7fsdr2flh3eq.apps.googleusercontent.com";
+var ALLOWED=["https://wali850.github.io","https://aofzotnlfrqfgwlnlkqf.supabase.co"];
+function onCred(resp){
+  var cred=resp&&resp.credential; if(!cred) return;
+  document.getElementById("msg").textContent="✅ وشو، بېرته روغتون ته ځې…";
+  var q=new URLSearchParams(location.search);
+  var ret=q.get("return")||"";
+  if(window.opener){
+    var target="https://wali850.github.io";
+    try{ var o=new URL(ret).origin; if(ALLOWED.indexOf(o)>=0) target=o; }catch(e){}
+    window.opener.postMessage({type:"hospital-google-credential",credential:cred},target);
+    setTimeout(function(){window.close();},400);
+  } else if(ret && ALLOWED.indexOf(new URL(ret).origin)>=0){
+    location.replace(ret.split("#")[0]+"#gcred="+encodeURIComponent(cred));
+  }
+}
+function init(){
+  if(!(window.google&&google.accounts)){ setTimeout(init,200); return; }
+  google.accounts.id.initialize({client_id:CLIENT_ID,callback:onCred});
+  google.accounts.id.renderButton(document.getElementById("gBtn"),
+    {theme:"outline",size:"large",text:"continue_with",shape:"pill",width:320});
+  document.getElementById("msg").textContent="";
+  google.accounts.id.prompt();
+}
+init();
+</script></body></html>
