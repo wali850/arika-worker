@@ -4,12 +4,13 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
     <meta name="color-scheme" content="light dark" />
-    <!-- Always fetch the fresh app shell: phones must never stay stuck on a
-         stale cached copy. The JS/CSS assets are content-hashed, so only
-         this small HTML needs revalidating on every open. -->
-    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
-    <meta http-equiv="Pragma" content="no-cache" />
-    <meta http-equiv="Expires" content="0" />
+    <meta name="theme-color" content="#1877f2" />
+    <!-- Offline opening: the service worker (sw.js) saves this shell and
+         its hashed JS/CSS on the device. Opens are network-first, so
+         online phones always get the fresh app and never stay stuck on
+         a stale copy; offline, the saved copy opens. Do NOT add
+         no-store cache metas here — they told phones to throw the shell
+         away, which is why the app would not open offline. -->
     <!-- Empty inline icon: stops the browser fetching /favicon.ico, which
          lives outside the space's routes and fails auth. -->
     <link rel="icon" href="data:," />
@@ -52,7 +53,7 @@
           var p = document.createElement("p");
           p.style.cssText = "font-size:14px;color:#65676b;margin:8px 0 0;";
           p.textContent =
-            "ستونزه رامنځته شوه. خپل انټرنېټ وګورئ او بیا هڅه وکړئ. — Something went wrong while loading. Check your connection and try again.";
+            "ستونزه رامنځته شوه. خپل انټرنېټ وګورئ او بیا هڅه وکړئ. لومړی یو ځل په انټرنېټ کې خلاص کړئ، بیا به افلاین هم خلاصیږي. — Something went wrong while loading. Check your connection and try again. Open it once with internet; after that it also opens offline.";
           card.appendChild(h);
           card.appendChild(p);
           if (bootError) {
@@ -92,7 +93,7 @@
       })();
     </script>
     
-  <link rel="stylesheet" crossorigin href="./assets/index-xpmkrd5e.css"><script type="module" crossorigin src="./assets/index-2ykrd33t.js"></script></head>
+  <link rel="stylesheet" crossorigin href="./assets/index-xpmkrd5e.css"><script type="module" crossorigin src="./assets/index-mx2er80b.js"></script></head>
   <body>
     <div
       data-generated-space-root=""
