@@ -13,7 +13,26 @@
          away, which is why the app would not open offline. -->
     <!-- Empty inline icon: stops the browser fetching /favicon.ico, which
          lives outside the space's routes and fails auth. -->
-    <link rel="icon" href="data:," />
+    <!-- iPhone/iPad install (PWA): Safari > Share > Add to Home Screen
+         gives a full-screen app icon. apple-touch-icon must be a real
+         image file; the 1024px logo already shipped in /assets is used.
+         manifest.json covers Android/Chrome install prompts. -->
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="apple-touch-icon" href="./assets/logo-hvqr153s.jpg" />
+    <link rel="icon" type="image/jpeg" href="./assets/logo-hvqr153s.jpg" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Afghan Media" />
+    <meta name="application-name" content="Afghan Media" />
+    <style>
+      /* iOS Safari zooms the page when a focused input's font is under
+         16px; keep inputs at 16px on iOS only so Android design is
+         untouched. */
+      @supports (-webkit-touch-callout: none) {
+        input, textarea, select { font-size: 16px !important; }
+      }
+    </style>
     <title>Afghan Media</title>
     <script>
       // Boot watchdog: if the app bundle fails to download, is blocked, or

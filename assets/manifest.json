@@ -1,0 +1,34 @@
+{
+  "name": "Afghan Media",
+  "short_name": "Afghan Media",
+  "description": "Afghan Media — videos, chat, LIVE, Deen and more. By EssaMohammad Ahmad zai.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#050b33",
+  "theme_color": "#1877f2",
+  "lang": "ps",
+  "dir": "auto",
+  "icons": [
+    {
+      "src": "/assets/logo-hvqr153s.jpg",
+      "sizes": "1024x1024",
+      "type": "image/jpeg",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/logo-hvqr153s.jpg",
+      "sizes": "1024x1024",
+      "type": "image/jpeg",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/assets/icon.webp",
+      "sizes": "1600x1600",
+      "type": "image/webp",
+      "purpose": "any"
+    }
+  ]
+}
