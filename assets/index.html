@@ -5,22 +5,23 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#1e9be0" />
+    <link rel="preconnect" href="https://xyfffgzwbphnffiottff.supabase.co" crossorigin />
+    <link rel="dns-prefetch" href="https://xyfffgzwbphnffiottff.supabase.co" />
     <!-- Offline opening: the service worker (sw.js) saves this shell and
          its hashed JS/CSS on the device. Opens are network-first, so
          online phones always get the fresh app and never stay stuck on
          a stale copy; offline, the saved copy opens. Do NOT add
          no-store cache metas here — they told phones to throw the shell
          away, which is why the app would not open offline. -->
-    <!-- Empty inline icon: stops the browser fetching /favicon.ico, which
-         lives outside the space's routes and fails auth. -->
     <!-- iPhone/iPad install (PWA): Safari > Share > Add to Home Screen
          gives a full-screen app icon. apple-touch-icon must be a real
          image file; the 1024px logo already shipped in /assets is used.
-         manifest.json covers Android/Chrome install prompts. -->
-    <link rel="preconnect" href="https://xyfffgzwbphnffiottff.supabase.co" crossorigin />
-    <link rel="manifest" href="./manifest.json" />
-    <link rel="apple-touch-icon" href="./assets/logo-hvqr153s.jpg" />
-    <link rel="icon" type="image/jpeg" href="./assets/logo-hvqr153s.jpg" />
+         manifest.json covers Android/Chrome install prompts. Both files
+         live beside index.html in the live deploy (assets/manifest.json
+         in wali850/arika-worker); keep them when re-exporting. -->
+    <link rel="manifest" href="./assets/manifest-7x0cahbx.json" />
+    <link rel="apple-touch-icon" href="./assets/logo-hvqr153s-hvqr153s.jpg" />
+    <link rel="icon" type="image/jpeg" href="./assets/logo-hvqr153s-hvqr153s.jpg" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -63,7 +64,7 @@
           wrap.setAttribute("dir", "rtl");
           wrap.setAttribute("lang", "ps");
           wrap.style.cssText =
-            "min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,sans-serif;background:#f0f2f5;color:#1c1e21;";
+            "min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,sans-serif;background:#eef6fb;color:#102a3a;";
           var card = document.createElement("div");
           card.style.cssText =
             "max-width:340px;width:100%;background:#ffffff;border-radius:16px;padding:24px;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,0.15);";
@@ -86,7 +87,7 @@
           var btn = document.createElement("button");
           btn.type = "button";
           btn.style.cssText =
-            "margin-top:16px;width:100%;padding:12px;border:0;border-radius:12px;background:#1877f2;color:#ffffff;font-size:15px;font-weight:700;cursor:pointer;min-height:44px;";
+            "margin-top:16px;width:100%;padding:12px;border:0;border-radius:12px;background:#1e9be0;color:#ffffff;font-size:15px;font-weight:700;cursor:pointer;min-height:44px;";
           btn.textContent = "بیا هڅه وکړئ · Try again";
           btn.addEventListener("click", function () {
             window.location.reload();
@@ -113,7 +114,7 @@
       })();
     </script>
     
-  <link rel="stylesheet" crossorigin href="./assets/index-yb0dbkbb.css"><script type="module" crossorigin src="./assets/index-mqn5jegg.js"></script></head>
+  <link rel="stylesheet" crossorigin href="./assets/index-yb0dbkbb.css"><script type="module" crossorigin src="./assets/index-98w1vkj8.js"></script></head>
   <body>
     <div
       data-generated-space-root=""
