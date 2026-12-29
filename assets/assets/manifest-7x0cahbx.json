@@ -1,0 +1,20 @@
+{
+  "name": "Afghan Media",
+  "short_name": "Afghan Media",
+  "description": "Afghan Media — posts, reels, LIVE, chat, calls and more for Afghanistan.",
+  "lang": "ps",
+  "dir": "rtl",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1877f2",
+  "theme_color": "#1877f2",
+  "icons": [
+    {
+      "src": "./assets/logo-hvqr153s.jpg",
+      "sizes": "1024x1024",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}
